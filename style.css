@@ -1,242 +1,334 @@
-/* ---------- Grundlagen ---------- */
-:root {
-  color-scheme: dark;
-  --bg: #0d0e10;
-  --panel: #15171a;
-  --line: #262a2f;
-  --ink: #eceef0;
-  --mute: #8b929b;
-  --pc: #ff5c47;  /* Farbe des aktuellen Spielers, wird per JS gesetzt */
-  --acc: #8b8cf5; /* Akzent für aktive Auswahl */
-  --key: #1e2024; /* Fläche von Tasten und Auswahlknöpfen */
-}
-* { box-sizing: border-box; min-width: 0; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font: 16px/1.5 Archivo, system-ui, sans-serif;
-  overflow-x: clip;
-}
-button, input, select { font: inherit; color: inherit; }
-button {
-  cursor: pointer;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  border-radius: 10px;
-  min-height: 44px;
-  padding: 0 16px;
-}
-button:hover { border-color: #3a3f46; }
-button:active { background: #2b2f35; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.pri { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
-
-/* ---------- Kopfzeile ---------- */
-.top {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 12px max(3vw, 16px);
-  border-bottom: 1px solid var(--line);
-}
-.top b { font-weight: 800; font-size: 20px; letter-spacing: -.02em; }
-#mode { color: var(--mute); }
-.sp { flex: 1; }
-
-/* ---------- Layout ---------- */
-.stage {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: clamp(20px, 4vw, 64px);
-  padding: clamp(16px, 3vw, 40px) max(3vw, 16px);
-  align-items: center;
-  min-height: calc(100vh - 70px);
-}
-@media (max-width: 860px) { .stage { grid-template-columns: 1fr; } }
-
-/* ---------- Dartscheibe ---------- */
-.boardWrap { position: relative; width: 100%; max-width: calc(100vh - 110px); aspect-ratio: 1; margin: auto; }
-#board { width: 100%; height: 100%; display: block; }
-#board .seg { stroke: #0d0e10; stroke-width: .9; transition: fill .25s, opacity .25s; }
-#board text { fill: var(--mute); font: 600 15px Archivo, sans-serif; text-anchor: middle; dominant-baseline: central; transition: opacity .3s; }
-#board text.done { opacity: .28; }                   /* schon erledigt */
-#board text.cur { font-weight: 800; font-size: 17px; } /* aktuelles Ziel */
-
-/* Overlay über der Scheibe – Farbe kommt per --c */
-#ov path { fill: none; stroke: none; stroke-linejoin: round; }
-#ov .done { fill: var(--c); opacity: .12; }                              /* erledigte Felder */
-#ov .hit { fill: var(--c); opacity: .42; }                               /* Treffer dieser Aufnahme */
-#ov .hit.old { opacity: .16; }                                           /* Treffer der letzten Aufnahme */
-#ov .hit.pop { animation: pop .6s ease-out backwards; }                            /* kurzes Aufblitzen */
-#ov .tg { stroke: var(--c); stroke-width: 3; animation: pulse 1.6s ease-in-out infinite; } /* aktuelles Ziel */
-#ov .ck { stroke: #fff; stroke-width: 1.6; stroke-dasharray: 5 3; }      /* Checkout-Weg */
-@keyframes pop { 0% { opacity: 0; } 1% { opacity: .9; } }  /* unsichtbar bis zum Einschlag, dann kurz hell */
-
-/* Pfeil: fliegt von vorne unten rechts groß herein und bleibt stecken */
-#ov .dart { transform-box: fill-box; transform-origin: 0 0; }
-#ov .dart path { fill: none; stroke-linecap: round; }
-#ov .dart .shadow { stroke: #000; stroke-width: 4; opacity: .35; }
-#ov .dart .barrel { stroke: #c9ccd1; stroke-width: 3.4; }
-#ov .dart .shaft { stroke: #6b7079; stroke-width: 1.8; }
-#ov .dart .flight { fill: var(--c); stroke: #0d0e10; stroke-width: .8; stroke-linejoin: round; }
-#ov .dart.fly { animation: fly .42s cubic-bezier(.3, .1, .5, 1); }
-@keyframes fly {
-  0%   { transform: translate(150px, 260px) scale(3.2) rotate(-8deg); opacity: 0; }
-  20%  { opacity: 1; }
-  85%  { transform: translate(0, 0) scale(1.06) rotate(0); }
-  92%  { transform: rotate(3deg); }
-  100% { transform: none; }
-}
-/* Feld leuchtet bzw. „Miss“ erscheint erst, wenn der Pfeil eingeschlagen ist */
-#ov .hit.pop, #ov .missfx, #board .misst { animation-delay: .38s; }
-/* Fehlwurf: Zielfeld blinkt rot, „Miss“ steigt auf und verschwindet */
-#ov .missfx { stroke: var(--c); stroke-width: 2.6; fill: var(--c); fill-opacity: 0; opacity: 0; animation: missBlink .8s ease-out; }
-@keyframes missBlink { 0% { opacity: 1; fill-opacity: .35; } 100% { opacity: 0; fill-opacity: 0; } }
-#board .misst { fill: #ff6b6b; font: 800 20px Archivo, sans-serif; opacity: 0; animation: missUp 1s ease-out; }
-@keyframes missUp { 0% { opacity: 0; transform: translateY(6px); } 20% { opacity: 1; } 100% { opacity: 0; transform: translateY(-14px); } }
-@keyframes pulse { 50% { opacity: .45; } }
-
-/* Großer Einblender (180, Bust, Sieg …) */
-#flash {
-  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
-  font: 800 clamp(44px, 8vw, 120px)/1 Archivo, sans-serif; letter-spacing: -.03em; text-align: center;
-  opacity: 0; text-shadow: 0 6px 40px #000, 0 0 2px #000;
-}
-#flash.go { animation: fl 1.9s ease; }
-@keyframes fl {
-  0% { opacity: 0; transform: scale(.85); }
-  14% { opacity: 1; transform: scale(1); }
-  75% { opacity: 1; }
-  100% { opacity: 0; transform: scale(1.04); }
-}
-
-/* ---------- Aktueller Spieler ---------- */
-.who { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 600; }
-.who i { width: 14px; height: 14px; border-radius: 50%; flex: none; }
-.tag { font-size: 13px; font-weight: 500; color: var(--mute); border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; }
-.big {
-  font: 800 clamp(80px, 10vw, 160px)/.95 Archivo, sans-serif;
-  letter-spacing: -.04em; font-variant-numeric: tabular-nums; margin: 6px 0 4px;
-}
-.big.win { font-size: clamp(44px, 5vw, 72px); line-height: 1.05; }
-.hint { font-size: 20px; min-height: 30px; }
-.hint em { font-style: normal; color: var(--mute); }
-.slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 16px 0 8px; }
-.slots span {
-  height: 52px; border: 1px solid var(--line); border-radius: 10px;
-  display: grid; place-items: center; font: 600 20px Archivo, system-ui, sans-serif; font-variant-numeric: tabular-nums;
-}
-.slots span.f { background: var(--panel); }
-.slots span.ok { color: var(--c); }
-.slots span.miss { color: #ff6b6b; font-size: 22px; }
-.slots span.shake { animation: shake .4s ease-in-out; }
-@keyframes shake { 20% { transform: translateX(-6px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
-.path { display: flex; flex-wrap: wrap; gap: 4px; margin: 14px 0 2px; }
-.path span {
-  min-width: 38px; height: 30px; padding: 0 6px; border-radius: 8px;
-  display: grid; place-items: center; font-size: 13px; font-weight: 600;
-  background: var(--key); color: var(--mute); font-variant-numeric: tabular-nums;
-}
-.path .done { background: transparent; color: #4a4f57; text-decoration: line-through; }
-.path .cur { background: var(--c); color: #0d0e10; }
-.path .next { box-shadow: inset 0 0 0 1.5px var(--c); color: var(--ink); }
-.last { color: var(--mute); font-size: 14px; min-height: 21px; margin-bottom: 16px; }
-.acts { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0 16px; }
-
-/* ---------- Spielerliste ---------- */
-.list { margin-top: 22px; border-top: 1px solid var(--line); }
-.pr {
-  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto;
-  gap: 4px 12px; align-items: center; padding: 11px 4px; border-bottom: 1px solid var(--line);
-}
-.pr.on { background: var(--panel); }
-.pr .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pr .m { color: var(--mute); font-size: 14px; white-space: nowrap; }
-.pr b { font: 700 22px Archivo, system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: right; min-width: 3ch; }
-.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-.bar { grid-column: 2 / -1; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
-.bar span { display: block; height: 100%; }
-
-/* ---------- Tastenfeld ---------- */
-.kp { display: grid; gap: 8px; position: relative; }
-.kp.locked > * { opacity: .25; pointer-events: none; }
-.kp.locked::after { content: attr(data-lock); position: absolute; inset: 0; display: grid; place-items: center; font: 600 20px Archivo, system-ui, sans-serif; }
-.kp button { border: 0; background: var(--key); border-radius: 12px; }
-.kp button:hover { background: #26292e; }
-.kp button:active { background: #30343a; }
-.kp button:disabled { opacity: .3; cursor: default; }
-/* Einfacher Modus (Around the Clock / Hase & Jäger): nur Treffer oder Miss */
-.full { display: grid; gap: 8px; }
-.full[hidden], .simple[hidden] { display: none; }
-.simple { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.simple .hitB, .simple .missB {
-  min-height: 150px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px;
-}
-.simple b { font-size: 30px; letter-spacing: -.02em; }
-.simple span { font-size: 15px; color: var(--mute); }
-.simple .hitB { background: var(--acc); color: #0d0e10; }
-.simple .hitB:hover { background: #9d9ef8; }
-.simple .hitB span { color: #2a2b55; font-weight: 600; }
-.simple .missB b { color: #ff6b6b; }
-.simple .undoS { grid-column: 1 / -1; min-height: 52px; color: var(--mute); }
-.mult { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.mult button { min-height: 56px; font-size: 17px; font-weight: 600; color: var(--mute); }
-.mult button.on, .mult button.on:hover { background: var(--acc); color: #0d0e10; }
-.nums { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
-.nums button { min-height: 60px; font-size: 20px; font-weight: 500; padding: 0; font-variant-numeric: tabular-nums; }
-.nums .undo { color: var(--mute); font-size: 22px; }
-
-/* ---------- Setup-Fenster ---------- */
-.sheet { position: fixed; inset: 0; background: rgba(5, 6, 8, .86); display: grid; place-items: center; z-index: 10; padding: 16px; overflow: auto; }
-.sheet[hidden] { display: none; }
-#setup { background: var(--bg); }  /* Startbildschirm: volle Fläche */
-.panel.small { width: min(400px, 100%); }
-.brand { font: 800 clamp(56px, 9vw, 96px)/.9 Archivo, sans-serif; letter-spacing: -.05em; margin-bottom: 18px; }
-.panel { background: var(--bg); border: 1px solid var(--line); border-radius: 16px; width: min(560px, 100%); padding: clamp(18px, 3vw, 32px); }
-h2 { font-size: 32px; line-height: 1.05; margin: 0 0 14px; letter-spacing: -.02em; }
-.lab { color: var(--mute); font-size: 14px; margin: 16px 0 6px; }
-/* Auswahlknöpfe (Modus, Bot-Stärke, Hase …) – gleicher Stil wie das Tastenfeld */
-.chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.chips + .chips { margin-top: 8px; }
-.chips button { border: 0; background: var(--key); border-radius: 12px; min-height: 48px; color: var(--mute); font-weight: 500; }
-.chips button:hover { background: #26292e; color: var(--ink); }
-.chips button.on, .chips button.on:hover { background: var(--acc); color: #0d0e10; font-weight: 600; }
-
-/* Schritt 1: Gegner wählen */
-.pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
-.pick button {
-  border: 0; background: var(--key); border-radius: 16px; min-height: 150px; padding: 20px;
-  display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 6px; text-align: left;
-}
-.pick button:hover { background: #26292e; box-shadow: inset 0 0 0 2px var(--acc); }
-.pick b { font-size: 22px; letter-spacing: -.01em; }
-.pick span { color: var(--mute); font-size: 14px; }
-@media (max-width: 480px) { .pick { grid-template-columns: 1fr; } .pick button { min-height: 110px; } }
-
-.avg { display: grid; gap: 12px; }
-.avgVal { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
-.avgVal b { font: 800 40px/1 Archivo, sans-serif; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
-.avgVal span { color: var(--mute); font-size: 14px; }
-/* Schieberegler im Stil der Knöpfe */
-input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; background: none; margin: 0; cursor: pointer; }
-input[type=range]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--key); }
-input[type=range]::-moz-range-track { height: 8px; border-radius: 4px; background: var(--key); }
-input[type=range]::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--acc); }
-input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%; background: var(--acc); border: 4px solid var(--bg); }
-input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--acc); border: 4px solid var(--bg); }
-
-.back { border: 0; background: none; color: var(--mute); padding: 0; min-height: 36px; margin-bottom: 6px; }
-.back:hover { color: var(--ink); }
-.note { color: var(--mute); font-size: 14px; margin: 12px 0 0; max-width: 60ch; }
-.prow { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 6px; }
-.prow i { width: 12px; height: 12px; border-radius: 50%; }
-.prow input { background: var(--key); border: 0; border-radius: 12px; min-height: 48px; padding: 0 14px; font-size: 16px; }
-.rm { border: 0; background: var(--key); border-radius: 12px; padding: 0 14px; }
-.add { border: 0; background: none; color: var(--acc); padding: 0; }
-.add { margin-top: 4px; }
-.go { width: 100%; margin-top: 22px; min-height: 52px; font-size: 18px; }
-.x { float: right; }
-
-@media (prefers-reduced-motion: reduce) {
-  #ov .tg, #ov .pop, #ov .missfx, #board .misst, #ov .fly, .slots .shake, #flash.go { animation: none; }
-  #flash.go { opacity: 1; }
-}
+/* =========================================================
+   Grundlagen: Farben, Schrift, Größenstufen
+   ========================================================= */
+   :root {
+    color-scheme: dark;
+  
+    /* Farben */
+    --bg: #0d0e10;
+    --panel: #15171a;
+    --key: #1e2024;        /* Fläche von Tasten und Knöpfen */
+    --key-hover: #272a30;
+    --line: #24272c;
+    --ink: #eceef0;
+    --mute: #8b929b;
+    --faint: #4a4f57;
+    --acc: #8b8cf5;        /* Akzent für aktive Auswahl */
+    --red: #ff5c5c;
+    --pc: #ff5c47;         /* Farbe des aktuellen Spielers, wird per JS gesetzt */
+  
+    /* Schrift: eine Familie, wenige feste Größen */
+    --font: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --t-xs: 13px;          /* Labels, Hinweise */
+    --t-s: 15px;           /* Nebentext */
+    --t-m: 17px;           /* Fließtext, Knöpfe */
+    --t-l: 22px;           /* Namen, Zwischentitel */
+    --t-xl: 34px;          /* Überschriften */
+    --t-display: clamp(84px, 10vw, 150px); /* große Zahl */
+  
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 var(--t-m)/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+  button, input { font: inherit; color: inherit; }
+  
+  /* Alle Knöpfe im selben Stil */
+  button {
+    cursor: pointer;
+    border: 0;
+    background: var(--key);
+    border-radius: var(--radius);
+    min-height: 44px;
+    padding: 0 18px;
+    font-weight: 500;
+    transition: background .15s, color .15s;
+  }
+  button:hover { background: var(--key-hover); }
+  button:active { background: #30343a; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+  .pri { background: var(--acc); color: var(--bg); font-weight: 600; }
+  .pri:hover { background: #9d9ef8; }
+  
+  /* Wiederkehrende Textstile */
+  .lab { display: block; color: var(--mute); font-size: var(--t-xs); font-weight: 500; letter-spacing: .01em; margin: 18px 0 8px; }
+  .note { color: var(--mute); font-size: var(--t-s); margin: 10px 0 0; max-width: 60ch; }
+  .tag {
+    font-size: var(--t-xs); font-weight: 500; color: var(--mute);
+    background: var(--key); border-radius: 99px; padding: 3px 10px; white-space: nowrap;
+  }
+  h2 { font-size: var(--t-xl); font-weight: 600; line-height: 1.1; letter-spacing: -.02em; margin: 0 0 16px; text-wrap: balance; }
+  
+  
+  /* =========================================================
+     Kopfzeile
+     ========================================================= */
+  .top {
+    display: flex; align-items: center; gap: 12px;
+    height: 64px; padding: 0 max(3vw, 16px);
+    border-bottom: 1px solid var(--line);
+  }
+  .logo { font-size: 19px; font-weight: 700; letter-spacing: -.03em; }
+  .logo span, .brand span { color: var(--mute); font-weight: 500; }
+  #mode { font-size: var(--t-xs); font-weight: 500; color: var(--mute); background: var(--key); border-radius: 99px; padding: 4px 12px; }
+  #mode:empty { display: none; }
+  .sp { flex: 1; }
+  #quitBtn { min-height: 38px; padding: 0 14px; font-size: var(--t-s); color: var(--mute); }
+  #quitBtn:hover { color: var(--ink); }
+  
+  
+  /* =========================================================
+     Layout
+     ========================================================= */
+  .stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: clamp(20px, 4vw, 64px);
+    padding: clamp(16px, 3vw, 40px) max(3vw, 16px);
+    align-items: center;
+    min-height: calc(100vh - 64px);
+  }
+  @media (max-width: 860px) { .stage { grid-template-columns: 1fr; } }
+  
+  
+  /* =========================================================
+     Dartscheibe
+     ========================================================= */
+  .boardWrap { position: relative; width: 100%; max-width: calc(100vh - 110px); aspect-ratio: 1; margin: auto; }
+  #board { width: 100%; height: 100%; display: block; }
+  #board .seg { stroke: var(--bg); stroke-width: .9; }
+  #board text { fill: var(--mute); font: 500 15px var(--font); text-anchor: middle; dominant-baseline: central; transition: opacity .3s; }
+  #board text.done { opacity: .28; }                      /* schon erledigt */
+  #board text.cur { font-weight: 700; font-size: 17px; }  /* aktuelles Ziel */
+  
+  /* Overlay über der Scheibe – Farbe kommt per --c */
+  #ov path { fill: none; stroke: none; stroke-linejoin: round; }
+  #ov .done { fill: var(--c); opacity: .12; }                 /* erledigte Felder */
+  #ov .hit { fill: var(--c); opacity: .42; }                  /* Treffer dieser Aufnahme */
+  #ov .hit.old { opacity: .16; }                              /* Treffer der letzten Aufnahme */
+  #ov .hit.pop { animation: pop .6s ease-out backwards; }     /* kurzes Aufblitzen */
+  #ov .tg { stroke: var(--c); stroke-width: 3; animation: pulse 1.6s ease-in-out infinite; } /* Zielfeld */
+  #ov .ck { stroke: #fff; stroke-width: 1.6; stroke-dasharray: 5 3; }                         /* Checkout-Weg */
+  @keyframes pop { 0% { opacity: 0; } 1% { opacity: .9; } }  /* unsichtbar bis zum Einschlag, dann kurz hell */
+  @keyframes pulse { 50% { opacity: .45; } }
+  
+  /* Pfeil: fliegt von vorne unten rechts groß herein und bleibt stecken */
+  #ov .dart { transform-box: fill-box; transform-origin: 0 0; }
+  #ov .dart path { fill: none; stroke-linecap: round; }
+  #ov .dart .shadow { stroke: #000; stroke-width: 4; opacity: .35; }
+  #ov .dart .barrel { stroke: #c9ccd1; stroke-width: 3.4; }
+  #ov .dart .shaft { stroke: #6b7079; stroke-width: 1.8; }
+  #ov .dart .flight { fill: var(--c); stroke: var(--bg); stroke-width: .8; stroke-linejoin: round; }
+  #ov .dart.fly { animation: fly .42s cubic-bezier(.3, .1, .5, 1); }
+  @keyframes fly {
+    0%   { transform: translate(150px, 260px) scale(3.2) rotate(-8deg); opacity: 0; }
+    20%  { opacity: 1; }
+    85%  { transform: translate(0, 0) scale(1.06) rotate(0); }
+    92%  { transform: rotate(3deg); }
+    100% { transform: none; }
+  }
+  
+  /* Feld leuchtet bzw. „Miss“ erscheint erst, wenn der Pfeil eingeschlagen ist */
+  #ov .hit.pop, #ov .missfx, #board .misst { animation-delay: .38s; }
+  /* Fehlwurf: Zielfeld blinkt rot, „Miss“ steigt auf und verschwindet */
+  #ov .missfx { stroke: var(--c); stroke-width: 2.6; fill: var(--c); fill-opacity: 0; opacity: 0; animation: missBlink .8s ease-out; }
+  @keyframes missBlink { 0% { opacity: 1; fill-opacity: .35; } 100% { opacity: 0; fill-opacity: 0; } }
+  #board .misst { fill: var(--red); font: 700 20px var(--font); opacity: 0; animation: missUp 1s ease-out; }
+  @keyframes missUp { 0% { opacity: 0; transform: translateY(6px); } 20% { opacity: 1; } 100% { opacity: 0; transform: translateY(-14px); } }
+  
+  /* Großer Einblender (180, Bust, Sieg …) */
+  #flash {
+    position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+    font: 700 clamp(44px, 7vw, 104px)/1 var(--font); letter-spacing: -.04em; text-align: center;
+    opacity: 0; text-shadow: 0 6px 40px #000, 0 0 2px #000;
+  }
+  #flash small { display: block; margin-top: .35em; font-size: .36em; font-weight: 600; letter-spacing: -.01em; color: var(--mute); }
+  #flash.go { animation: fl 1.9s ease; }
+  @keyframes fl {
+    0% { opacity: 0; transform: scale(.85); }
+    14% { opacity: 1; transform: scale(1); }
+    75% { opacity: 1; }
+    100% { opacity: 0; transform: scale(1.04); }
+  }
+  
+  
+  /* =========================================================
+     Aktueller Spieler
+     ========================================================= */
+  .who { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--t-l); font-weight: 600; letter-spacing: -.01em; }
+  .who i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .big {
+    font-size: var(--t-display); font-weight: 700; line-height: .95;
+    letter-spacing: -.045em; font-variant-numeric: tabular-nums; margin: 8px 0 6px;
+  }
+  .big.win { font-size: clamp(44px, 5vw, 68px); line-height: 1.05; letter-spacing: -.035em; }
+  .hint { font-size: var(--t-l); font-weight: 500; min-height: 33px; }
+  .hint em { font-style: normal; color: var(--mute); font-weight: 400; }
+  
+  /* Die drei Darts der Aufnahme */
+  .slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0 8px; }
+  .slots span {
+    height: 52px; border: 1px solid var(--line); border-radius: var(--radius);
+    display: grid; place-items: center; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums;
+  }
+  .slots span.f { background: var(--panel); border-color: transparent; }
+  .slots span.ok { color: var(--c); }
+  .slots span.miss { color: var(--red); font-size: 21px; }
+  .slots span.shake { animation: shake .4s ease-in-out; }
+  @keyframes shake { 20% { transform: translateX(-6px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
+  
+  /* Fortschrittsleiste (Around the Clock / Hase & Jäger) */
+  .path { display: flex; flex-wrap: wrap; gap: 4px; margin: 16px 0 2px; }
+  .path span {
+    min-width: 38px; height: 30px; padding: 0 6px; border-radius: 8px;
+    display: grid; place-items: center; font-size: var(--t-xs); font-weight: 600;
+    background: var(--key); color: var(--mute); font-variant-numeric: tabular-nums;
+  }
+  .path .done { background: transparent; color: var(--faint); text-decoration: line-through; }
+  .path .cur { background: var(--c); color: var(--bg); }
+  .path .next { box-shadow: inset 0 0 0 1.5px var(--c); color: var(--ink); }
+  
+  .last { color: var(--mute); font-size: var(--t-xs); min-height: 20px; margin-bottom: 18px; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
+  
+  
+  /* =========================================================
+     Spielerliste
+     ========================================================= */
+  .list { margin-top: 24px; border-top: 1px solid var(--line); }
+  .pr {
+    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto;
+    gap: 6px 12px; align-items: center; padding: 12px 6px; border-bottom: 1px solid var(--line);
+  }
+  .pr.on { background: var(--panel); }
+  .pr .n { font-size: var(--t-m); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pr .m { color: var(--mute); font-size: var(--t-xs); white-space: nowrap; }
+  .pr .lg {
+    display: inline-grid; place-items: center; min-width: 22px; height: 22px; margin-left: 8px; padding: 0 6px;
+    border-radius: 6px; background: var(--key); color: var(--ink); font-size: var(--t-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+    vertical-align: 2px;
+  }
+  .pr b { font-size: var(--t-l); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; min-width: 3ch; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .bar { grid-column: 2 / -1; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .bar span { display: block; height: 100%; }
+  
+  
+  /* =========================================================
+     Tastenfeld
+     ========================================================= */
+  .kp { display: grid; gap: 8px; position: relative; }
+  .kp[hidden] { display: none; }
+  .kp.locked > * { opacity: .25; pointer-events: none; }
+  .kp.locked::after { content: attr(data-lock); position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--t-l); font-weight: 600; }
+  .kp button:disabled { opacity: .3; cursor: default; }
+  
+  .full { display: grid; gap: 8px; }
+  .full[hidden], .simple[hidden] { display: none; }
+  .mult { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .mult button { min-height: 56px; font-size: var(--t-m); color: var(--mute); }
+  .mult button.on, .mult button.on:hover { background: var(--acc); color: var(--bg); font-weight: 600; }
+  .nums { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .nums button { min-height: 60px; padding: 0; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .nums .undo { color: var(--mute); font-size: 21px; }
+  
+  /* Einfacher Modus (Around the Clock / Hase & Jäger): nur Treffer oder Miss */
+  .simple { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .simple .hitB, .simple .missB {
+    min-height: 150px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px;
+  }
+  .simple b { font-size: 30px; font-weight: 700; letter-spacing: -.03em; }
+  .simple span { font-size: var(--t-s); color: var(--mute); }
+  .simple .hitB { background: var(--acc); color: var(--bg); }
+  .simple .hitB:hover { background: #9d9ef8; }
+  .simple .hitB span { color: #2a2b55; font-weight: 600; }
+  .simple .missB b { color: var(--red); }
+  .simple .undoS { grid-column: 1 / -1; min-height: 52px; color: var(--mute); }
+  
+  
+  /* =========================================================
+     Startbildschirm & Setup
+     ========================================================= */
+  .sheet { position: fixed; inset: 0; background: rgba(5, 6, 8, .86); display: grid; place-items: center; z-index: 10; padding: 16px; overflow: auto; }
+  .sheet[hidden] { display: none; }
+  #setup { background: var(--bg); }  /* Startbildschirm: volle Fläche */
+  .panel { background: var(--bg); border: 1px solid var(--line); border-radius: 20px; width: min(560px, 100%); padding: clamp(20px, 3vw, 36px); }
+  /* Rückfrage „Spiel abbrechen?“: zentriert, zwei gleich breite Knöpfe */
+  .panel.small { width: min(400px, 100%); text-align: center; }
+  .panel.small h2 { margin-bottom: 8px; }
+  .panel.small .note { margin: 0 auto; }
+  .panel.small .acts { display: grid; grid-template-columns: 1fr 1fr; margin: 24px 0 0; }
+  .panel.small .acts button { min-height: 50px; }
+  #quitYes { background: var(--red); color: var(--bg); }
+  #quitYes:hover { background: #ff7676; }
+  #setup .panel { border: 0; }
+  .brand { font-size: clamp(56px, 9vw, 88px); font-weight: 700; line-height: .9; letter-spacing: -.06em; margin-bottom: 28px; }
+  
+  /* Ergebnis des letzten Spiels */
+  .result {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    background: var(--panel); border-radius: 16px; padding: 16px 18px; margin-bottom: 28px;
+  }
+  .result .lab { margin: 0 0 2px; }
+  .result b { font-size: var(--t-l); font-weight: 600; letter-spacing: -.01em; }
+  
+  /* Schritt 1: Gegner wählen */
+  .pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .pick button {
+    border-radius: 16px; min-height: 150px; padding: 20px;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 4px; text-align: left;
+  }
+  .pick button:hover { box-shadow: inset 0 0 0 2px var(--acc); }
+  .pick b { font-size: var(--t-l); font-weight: 600; letter-spacing: -.01em; }
+  .pick span { color: var(--mute); font-size: var(--t-s); font-weight: 400; }
+  @media (max-width: 480px) { .pick { grid-template-columns: 1fr; } .pick button { min-height: 110px; } }
+  
+  /* Auswahlknöpfe (Modus, Bot-Stärke, Hase …) */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips + .chips { margin-top: 8px; }
+  .chips button { min-height: 46px; color: var(--mute); }
+  .chips button:hover { color: var(--ink); }
+  .chips button.on, .chips button.on:hover { background: var(--acc); color: var(--bg); font-weight: 600; }
+  
+  /* Legs: First to / Best of + Anzahl */
+  .legs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .stepper { display: flex; align-items: center; gap: 4px; background: var(--key); border-radius: var(--radius); padding: 3px; }
+  .stepper button { min-height: 40px; width: 44px; padding: 0; font-size: 20px; background: transparent; color: var(--mute); }
+  .stepper button:hover { background: var(--key-hover); color: var(--ink); }
+  .stepper button:disabled { opacity: .3; cursor: default; background: transparent; }
+  .stepper b { min-width: 2.2ch; text-align: center; font-size: var(--t-l); font-weight: 600; font-variant-numeric: tabular-nums; }
+  
+  /* Bot-Average */
+  .avg { display: grid; gap: 12px; }
+  .avgVal { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  .avgVal b { font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .avgVal span { color: var(--mute); font-size: var(--t-s); }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; background: none; margin: 0; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--key); }
+  input[type=range]::-moz-range-track { height: 8px; border-radius: 4px; background: var(--key); }
+  input[type=range]::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--acc); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%; background: var(--acc); border: 4px solid var(--bg); }
+  input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--acc); border: 4px solid var(--bg); }
+  
+  /* Spielernamen */
+  .prow { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 10px; align-items: center; margin-bottom: 8px; }
+  .prow i { width: 10px; height: 10px; border-radius: 50%; }
+  .prow input { background: var(--key); border: 0; border-radius: var(--radius); min-height: 48px; padding: 0 14px; font-size: 16px; }
+  .rm { padding: 0 16px; color: var(--mute); }
+  .add, .back { background: none; padding: 0; min-height: 36px; }
+  .add { color: var(--acc); margin-top: 2px; }
+  .back { color: var(--mute); font-size: var(--t-s); margin-bottom: 8px; }
+  .add:hover, .back:hover { background: none; color: var(--ink); }
+  .go { width: 100%; margin-top: 26px; min-height: 54px; font-size: var(--t-m); }
+  .x { float: right; }
+  
+  @media (prefers-reduced-motion: reduce) {
+    #ov .tg, #ov .pop, #ov .missfx, #board .misst, #ov .fly, .slots .shake, #flash.go { animation: none; }
+    #flash.go { opacity: 1; }
+  }

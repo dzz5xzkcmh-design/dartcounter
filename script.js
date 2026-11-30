@@ -13,7 +13,11 @@ const $ = s => document.querySelector(s);
 const pc = i => COLORS[i % COLORS.length];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const isX01 = m => m === '501' || m === '301';
-const modeName = s => MODES.find(x => x[0] === s.mode)[1] + (isX01(s.mode) ? (s.DO ? ' · Double-Out' : ' · Single-Out') : '');
+const modeName = s => s.train ? trainName(s.train)
+  : MODES.find(x => x[0] === s.mode)[1] + (isX01(s.mode) ? (s.DO ? ' · Double-Out' : ' · Single-Out') : '');
+const trainName = t => t.kind === 'cot' ? 'Checkout-Training'
+  : 'Doppel-Training · ' + (t.mode === 'all' ? 'alle Doppel' : lbl(2, t.seq[0]));
+const startScore = mode => mode === '501' ? 501 : mode === '301' ? 301 : 0;
 
 // Beschriftung eines Wurfs: m = Multiplikator (1–3), n = Zahl (0 = daneben, 25 = Bull)
 const lbl = (m, n) => !n ? '–' : n === 25 ? (m === 2 ? 'Bull' : '25') : (m === 3 ? 'T' : m === 2 ? 'D' : '') + n;
@@ -74,16 +78,36 @@ function checkout(rem, darts, DO) {
    ========================================================= */
 
 let S = store.get('dart-state', null);   // aktueller Spielstand
+// Spielstand aus einer älteren Version: Leg-Felder ergänzen
+if (S && Array.isArray(S.p) && !S.legsToWin) {
+  S.legsToWin = 1; S.leg = 1; S.format = 'ft'; S.legs = 1;
+  S.p.forEach(q => { q.legs = q.legs | 0; });
+}
 let HIST = [];                            // für "Zurück"
 const DEFAULT_CFG = {
   mode: '501', DO: true, hase: 0,
   opp: 'bot',               // 'bot' = gegen den Bot, 'human' = gegen Menschen
   humans: ['Tim', 'Spieler 2'],
-  botAvg: 50                // gewünschter 3-Dart-Average des Bots (25–100)
+  botAvg: 50,               // gewünschter 3-Dart-Average des Bots (25–100)
+  format: 'ft',             // 'ft' = First to, 'bo' = Best of
+  legs: 1,                  // First to N bzw. Best of N
+  // Training
+  tKind: 'cot',             // 'cot' = Checkout-Training, 'dbl' = Doppel-Training
+  cotN: 10,                 // Anzahl Versuche
+  cotDarts: 9,              // Darts pro Versuch
+  dblMode: 'all',           // 'all' = alle Doppel der Reihe nach, 'one' = ein Doppel
+  dblN: 16,                 // gewähltes Doppel
+  dblDarts: 30              // Darts auf ein Doppel
 };
 let CFG = { ...DEFAULT_CFG, ...store.get('dart-cfg2', {}) };
 if (!Array.isArray(CFG.humans)) CFG.humans = [...DEFAULT_CFG.humans];
 CFG.botAvg = Math.min(100, Math.max(25, CFG.botAvg | 0 || 50));
+if (CFG.format !== 'bo') CFG.format = 'ft';
+CFG.legs = Math.max(1, CFG.legs | 0 || 1);
+
+// Wie viele Legs braucht man zum Sieg?
+const legsToWin = c => c.format === 'bo' ? Math.ceil(c.legs / 2) : c.legs;
+const formatName = s => s.legsToWin > 1 ? (s.format === 'bo' ? 'Best of ' + s.legs : 'First to ' + s.legs) + ' · Leg ' + s.leg : '';
 
 // Spielerliste aus der Auswahl bauen
 function playersFromCfg(c) {
@@ -106,7 +130,8 @@ const hjTarget = (s, i) => {
 };
 
 function newGame(cfg) {
-  const start = cfg.mode === '501' ? 501 : cfg.mode === '301' ? 301 : 0;
+  if (cfg.opp === 'train') return newTraining(cfg);
+  const start = startScore(cfg.mode);
   const players = playersFromCfg(cfg);
   S = {
     mode: cfg.mode,
@@ -115,8 +140,12 @@ function newGame(cfg) {
     p: players.map(x => ({
       name: String(x.name || '').trim().slice(0, 16) || 'Spieler',
       bot: x.bot | 0,   // 0 = Mensch, sonst Average des Bots
-      rem: start, pos: 0, darts: 0, scored: 0, best: 0
+      rem: start, pos: 0, darts: 0, scored: 0, best: 0,
+      legs: 0       // gewonnene Legs
     })),
+    format: cfg.format, legs: cfg.legs,
+    legsToWin: legsToWin(cfg),
+    leg: 1,       // aktuelles Leg
     cur: 0,       // wer ist dran
     turn: [],     // Würfe der aktuellen Aufnahme
     tr: start,    // Restpunkte zu Beginn der Aufnahme (für Bust)
@@ -140,10 +169,12 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
   S.msg = null;
   const d = { m, n };
   // Einschlagpunkt für die Pfeil-Animation (auf 0,1 mm gerundet, damit der Spielstand klein bleibt)
-  const aimed = S.mode === 'atc' ? { m: 1, n: atcTarget(P) } : S.mode === 'hj' ? { m: 2, n: hjTarget(S, i) } : null;
+  const aimed = S.mode === 'atc' ? { m: 1, n: atcTarget(P) } : S.mode === 'hj' ? { m: 2, n: hjTarget(S, i) }
+    : S.train && S.train.kind === 'dbl' ? { m: 2, n: dblTarget() } : null;
   d.p = (pt || landingPoint(m, n, aimed)).map(v => Math.round(v * 10) / 10);
   S.turn.push(d);
   P.darts++;
+  if (S.train) return trainDart(d, m, n);
   const value = n ? m * n : 0;
 
   if (isX01(S.mode)) {
@@ -153,8 +184,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
     P.rem = rest;
     if (rest === 0) {
       P.scored += S.tr; P.best = Math.max(P.best, S.tr);
-      S.win = i; flash(S.tr + ' Checkout!');
-      return commit();
+      return legWon(i, S.tr + ' Checkout!', S.tr);
     }
   } else if (S.mode === 'atc') {
     const t = atcTarget(P);
@@ -162,7 +192,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
     d.ok = n === t;
     if (d.ok) {
       P.pos++;
-      if (P.pos > 20) { S.win = i; flash(P.name + ' gewinnt'); return commit(); }
+      if (P.pos > 20) return legWon(i, P.name + ' gewinnt');
     }
   } else {
     d.t = { m: 2, n: hjTarget(S, i) };
@@ -170,12 +200,34 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
     if (d.ok) {
       P.pos++;
       const h = S.p[S.hase].pos, j = S.p[1 - S.hase].pos;
-      if (i === S.hase && h > 20) { S.win = i; flash('Hase entkommt!'); return commit(); }
-      if (i !== S.hase && j - 10 > h) { S.win = i; flash('Jäger hat den Hasen!'); return commit(); }
+      if (i === S.hase && h > 20) return legWon(i, 'Hase entkommt!');
+      if (i !== S.hase && j - 10 > h) return legWon(i, 'Jäger hat den Hasen!');
     }
   }
 
   if (S.turn.length >= 3) return endTurn(false);
+  commit();
+}
+
+// Ein Leg ist gewonnen: Match vorbei – oder nächstes Leg starten
+function legWon(i, text, sum = 0) {
+  const P = S.p[i];
+  P.legs++;
+  S.last = { pi: i, d: S.turn, sum, bust: false };
+  if (P.legs >= S.legsToWin) {
+    S.win = i;
+    flash(S.legsToWin > 1 ? P.name + ' gewinnt das Match' : text);
+    return commit();
+  }
+  // „Tim gewinnt“ → einfach „Leg für Tim“; sonst z. B. „121 Checkout!“ + „Leg für Tim“ darunter
+  flash(text.includes(P.name) ? 'Leg für ' + P.name : text + '\nLeg für ' + P.name);
+  // Nächstes Leg: alles zurücksetzen, Anwurf wechselt reihum
+  S.leg++;
+  const start = startScore(S.mode);
+  S.p.forEach(q => { q.rem = start; q.pos = 0; });
+  S.turn = [];
+  S.cur = (S.leg - 1) % S.p.length;
+  S.tr = start;
   commit();
 }
 
@@ -213,6 +265,183 @@ function handle(a) {
   } else if (a.t === 'undo') undo();
 }
 
+
+
+/* =========================================================
+   Training: Checkout-Training & Doppel-Training
+   ========================================================= */
+
+const DBL_ALL = [...Array.from({ length: 20 }, (_, k) => k + 1), 25];   // D1 … D20, Bull
+
+// Zufälliger Rest zwischen 40 und 170, der mit 3 Darts checkbar ist (keine „Bogey“-Zahlen wie 169)
+function randomCheckout() {
+  let r;
+  do r = 40 + Math.floor(Math.random() * 131); while (!checkout(r, 3, true));
+  return r;
+}
+
+// Schlüssel, unter dem Bestwerte gespeichert werden – je Übung und Einstellung
+const trainKey = t => t.kind === 'cot' ? `cot-${t.total}-${t.dartsPer}`
+  : t.mode === 'all' ? 'dbl-all' : `dbl-${t.seq[0]}-${t.total}`;
+const trainStore = () => store.get('dart-train', {});
+
+function newTraining(cfg) {
+  const name = String(cfg.humans[0] || '').trim().slice(0, 16) || 'Du';
+  const T = cfg.tKind === 'cot'
+    ? { kind: 'cot', total: cfg.cotN, dartsPer: cfg.cotDarts, i: 0, used: 0, ok: 0, okDarts: 0, start: 0, log: [] }
+    : { kind: 'dbl', mode: cfg.dblMode, seq: cfg.dblMode === 'all' ? DBL_ALL : [cfg.dblN],
+        total: cfg.dblMode === 'all' ? DBL_ALL.length * 3 : cfg.dblDarts, idx: 0, used: 0, hits: 0, stat: {} };
+  S = {
+    mode: 'train', train: T, DO: true, hase: 0,
+    p: [{ name, bot: 0, rem: 0, pos: 0, darts: 0, scored: 0, best: 0, legs: 0 }],
+    format: 'ft', legs: 1, legsToWin: 1, leg: 1,
+    cur: 0, turn: [], tr: 0, last: null, win: -1, msg: null, result: null
+  };
+  if (T.kind === 'cot') newAttempt();
+  HIST = [];
+  lastHistLen = 0;
+  commit();
+}
+
+function newAttempt() {
+  const T = S.train;
+  T.start = randomCheckout();
+  T.used = 0;
+  S.p[0].rem = T.start;
+  S.tr = T.start;
+}
+
+const dblTarget = () => S.train.seq[S.train.mode === 'all' ? S.train.idx : 0];
+
+// Aufnahme vorbei (3 Darts), Spieler bleibt derselbe
+function turnOver() {
+  S.last = { pi: 0, d: S.turn, sum: 0, bust: false };
+  S.turn = [];
+  S.tr = S.p[0].rem;
+  commit();
+}
+
+function trainDart(d, m, n) {
+  const T = S.train, P = S.p[0];
+
+  if (T.kind === 'cot') {
+    T.used++;
+    const rest = P.rem - (n ? m * n : 0);
+    if (rest < 0 || rest === 1 || (rest === 0 && m !== 2)) {          // Bust: Aufnahme ist vorbei
+      P.rem = S.tr;
+      T.used += 3 - S.turn.length;
+      flash('Bust');
+      return T.used >= T.dartsPer ? attemptDone(false) : turnOver();
+    }
+    P.rem = rest;
+    if (rest === 0) return attemptDone(true);
+    if (T.used >= T.dartsPer) return attemptDone(false);
+    return S.turn.length >= 3 ? turnOver() : commit();
+  }
+
+  // Doppel-Training
+  const t = dblTarget();
+  d.t = { m: 2, n: t };
+  d.ok = m === 2 && n === t;
+  const st = T.stat[t] || (T.stat[t] = [0, 0]);   // [Treffer, Darts] je Doppel
+  st[1]++;
+  if (d.ok) { st[0]++; T.hits++; }
+  T.used++;
+  if (T.used >= T.total) return finishTraining();
+  if (S.turn.length >= 3) {
+    if (T.mode === 'all') T.idx++;                 // nach 3 Darts zum nächsten Doppel
+    return turnOver();
+  }
+  commit();
+}
+
+function attemptDone(ok) {
+  const T = S.train;
+  T.log.push({ start: T.start, ok, darts: Math.min(T.used, T.dartsPer) });
+  if (ok) { T.ok++; T.okDarts += T.used; flash(T.start + ' gecheckt!'); }
+  else flash('Nicht geschafft\nRest war ' + T.start);
+  S.last = { pi: 0, d: S.turn, sum: 0, bust: false };
+  S.turn = [];
+  T.i++;
+  if (T.i >= T.total) return finishTraining();
+  newAttempt();
+  commit();
+}
+
+// Training beendet: Ergebnis berechnen und Bestwert speichern
+function finishTraining() {
+  const T = S.train;
+  const quote = T.kind === 'cot' ? T.ok / T.total : T.hits / T.used;
+  const all = trainStore(), key = trainKey(T);
+  const rec = all[key] || { best: null, history: [] };
+  const isBest = rec.best === null || quote > rec.best;
+  if (isBest) rec.best = quote;
+  rec.history = [...rec.history, Math.round(quote * 1000) / 1000].slice(-10);
+  all[key] = rec;
+  store.set('dart-train', all);
+
+  S.result = { quote, isBest, best: rec.best, history: rec.history };
+  if (S.turn.length) { S.last = { pi: 0, d: S.turn, sum: 0, bust: false }; S.turn = []; }
+  S.win = 0;
+  flash(isBest ? 'Neuer Bestwert!' : 'Training beendet');
+  commit();
+}
+
+const pct = q => Math.round(q * 100) + ' %';
+
+// Anzeige während des Trainings
+function trainView() {
+  const T = S.train, P = S.p[0];
+  const o = { big: '', hint: '', ck: [], targets: [], quick: null, path: null, done: [], next: null, info: '' };
+  if (T.kind === 'cot') {
+    o.big = P.rem;
+    const left = Math.min(3 - S.turn.length, T.dartsPer - T.used);
+    const ck = S.win < 0 ? checkout(P.rem, left, true) : null;
+    if (ck) { o.ck = ck; o.hint = '<em>Checkout</em> ' + ck.map(t => lbl(t.m, t.n)).join(' · '); }
+    else if (S.win < 0) o.hint = `<em>Mit ${left} ${left === 1 ? 'Dart' : 'Darts'} kein Finish – stell dich</em>`;
+    o.info = `Versuch <b>${Math.min(T.i + 1, T.total)}</b> von ${T.total} · noch <b>${T.dartsPer - T.used}</b> Darts · <b>${T.ok}</b> geschafft`;
+    return o;
+  }
+  const t = dblTarget();
+  o.big = lbl(2, t);
+  o.hint = '<em>Ziel:</em> ' + (t === 25 ? 'Bull' : 'Doppel ' + t);
+  o.targets = [{ m: 2, n: t, c: pc(0) }];
+  o.quick = { m: 2, n: t };
+  o.info = `<b>${T.hits}</b> Treffer aus ${T.used} Darts` + (T.used ? ` · <b>${pct(T.hits / T.used)}</b>` : '')
+    + (T.mode === 'one' ? ` · noch <b>${T.total - T.used}</b> Darts` : '');
+  if (T.mode === 'all') {
+    o.done = T.seq.slice(0, T.idx).map(n => ({ m: 2, n }));
+    o.path = T.seq.map((n, k) => ({
+      lbl: lbl(2, n),
+      st: k < T.idx ? (T.stat[n] && T.stat[n][0] ? 'got' : 'done') : k === T.idx ? 'cur' : k === T.idx + 1 ? 'next' : ''
+    }));
+  }
+  return o;
+}
+
+// Ergebnis-Ansicht nach dem Training
+function trainResultHTML() {
+  const T = S.train, R = S.result;
+  const main = T.kind === 'cot' ? `${T.ok} von ${T.total}` : pct(R.quote);
+  const sub = T.kind === 'cot'
+    ? `Checkout-Quote <b>${pct(R.quote)}</b>` + (T.ok ? ` · Ø ${(T.okDarts / T.ok).toFixed(1)} Darts pro Checkout` : '')
+    : `${T.hits} Treffer aus ${T.used} Darts`;
+  const hist = R.history.length > 1
+    ? `<div class="hist">${R.history.map((q, k) => `<span title="${pct(q)}"><i style="height:${Math.max(4, q * 100)}%" class="${k === R.history.length - 1 ? 'now' : ''}"></i></span>`).join('')}</div>
+       <div class="lab">Letzte ${R.history.length} Ergebnisse</div>` : '';
+  // Doppel-Training „alle“: welche Doppel liefen gut?
+  const per = T.kind === 'dbl' && T.mode === 'all'
+    ? `<div class="lab">Treffer je Doppel</div><div class="path">${T.seq.map(n => {
+        const st = T.stat[n] || [0, 0];
+        return `<span class="${st[0] ? 'got' : 'done'}" title="${st[0]} von ${st[1]}">${lbl(2, n)} · ${st[0]}</span>`;
+      }).join('')}</div>` : '';
+  return `<div class="who">Training beendet</div>
+    <div class="big win">${main}</div>
+    <p class="note">${sub}</p>
+    <p class="note">${R.isBest ? '<span class="tag best">Neuer Bestwert</span>' : `Bestwert: <b>${pct(R.best)}</b>`}</p>
+    ${hist}${per}
+    <div class="acts"><button class="pri" data-a="again">Nochmal</button><button data-a="toStart">Zum Start</button></div>`;
+}
 
 /* =========================================================
    Bot: zielt auf ein Feld und streut zufällig
@@ -444,6 +673,7 @@ function paintBoard(v, isNew) {
 
 // Was für den aktuellen Spieler angezeigt wird
 function view() {
+  if (S.train) return trainView();
   const i = S.cur, P = S.p[i];
   const o = { big: '', hint: '', ck: [], targets: [], quick: null, path: null, done: [], next: null };
 
@@ -488,11 +718,13 @@ function view() {
 }
 
 let shownMsg = null;
+// Leg-Stand wie „3:1“ (Gewinner zuerst)
+const legScore = s => [s.p[s.win].legs, ...s.p.filter((_, k) => k !== s.win).map(q => q.legs)].join(':');
 function render() {
   $('#quitBtn').hidden = !S || S.win >= 0;
   if (!S) return;
   const v = view(), P = S.p[S.cur], W = S.win >= 0 ? S.p[S.win] : null;
-  $('#mode').textContent = modeName(S);
+  $('#mode').textContent = modeName(S) + (formatName(S) ? ' · ' + formatName(S) : '');
   const isNew = HIST.length > lastHistLen;   // gerade wurde geworfen → Animation abspielen
   lastHistLen = HIST.length;
   paintBoard(v, isNew);
@@ -509,17 +741,27 @@ function render() {
     ? `Letzte Aufnahme · ${esc(S.p[S.last.pi].name)}: ${S.last.d.map(d => d.ok === false ? '✕' : lbl(d.m, d.n)).join(' ')}${isX01(S.mode) ? (S.last.bust ? ' = Bust' : ' = ' + S.last.sum) : ''}`
     : '';
 
-  $('#now').innerHTML = W
+  $('#now').innerHTML = W && S.train ? trainResultHTML()
+    : W
     ? `<div class="who"><i style="background:${pc(S.win)}"></i>Spiel vorbei</div>
-       <div class="big win">${esc(W.name)} gewinnt</div>
-       <div class="acts"><button class="pri" data-a="rematch">Revanche</button><button data-a="new">Neues Spiel</button><button data-a="undo">Letzten Wurf zurück</button></div>`
-    : `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}${P.bot ? `<span class="tag">${botLabel(P.bot)}</span>` : ''}${role(S.cur)}</div>
+       <div class="big win">${esc(W.name)} gewinnt${S.legsToWin > 1 ? ' ' + legScore(S) : ''}</div>
+       <p class="note">Gleich geht’s zurück zum Start …</p>
+       <div class="acts"><button class="pri" data-a="toStart">Weiter</button></div>`
+    : `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}${P.bot ? `<span class="tag">${botLabel(P.bot)}</span>` : ''}${role(S.cur)}${S.train ? '<span class="tag">Training</span>' : ''}</div>
        <div class="big">${esc(v.big)}</div>
        <div class="hint">${v.hint}</div>
+       ${v.info ? `<div class="info">${v.info}</div>` : ''}
        ${v.path ? `<div class="path" style="--c:${pc(S.cur)}">${v.path.map(p => `<span class="${p.st}">${p.lbl}</span>`).join('')}</div>` : ''}
        <div class="slots">${slots}</div>
        <div class="last">${last}</div>`;
 
+  if (S.train) {
+    // Training: Bestwert statt Spielerliste, beim Checkout-Training die bisherigen Versuche
+    const rec = trainStore()[trainKey(S.train)];
+    const log = S.train.kind === 'cot' && S.train.log.length
+      ? `<div class="path">${S.train.log.map(a => `<span class="${a.ok ? 'got' : 'done'}">${a.start}${a.ok ? ' · ' + a.darts : ''}</span>`).join('')}</div>` : '';
+    $('#list').innerHTML = `<div class="pr"><i class="dot" style="background:var(--acc)"></i><span class="n">Bestwert</span><span class="m">${rec ? rec.history.length + '× gespielt' : 'noch keiner'}</span><b>${rec ? pct(rec.best) : '–'}</b></div>${log}`;
+  } else
   $('#list').innerHTML = S.p.map((q, k) => {
     let meta = '', value = '', bar = null;
     if (isX01(S.mode)) {
@@ -533,8 +775,9 @@ function render() {
       value = lbl(2, hjTarget(S, k));
       bar = k === S.hase ? q.pos / 21 : Math.min(1, q.pos / (S.p[S.hase].pos + 11));
     }
+    const legs = S.legsToWin > 1 ? `<span class="lg" title="Gewonnene Legs">${q.legs}</span>` : '';
     return `<div class="pr ${k === S.cur && S.win < 0 ? 'on' : ''}">
-      <i class="dot" style="background:${pc(k)}"></i><span class="n">${esc(q.name)}</span><span class="m">${meta}</span><b>${esc(value)}</b>
+      <i class="dot" style="background:${pc(k)}"></i><span class="n">${esc(q.name)}${legs}</span><span class="m">${meta}</span><b>${esc(value)}</b>
       ${bar !== null ? `<div class="bar"><span style="width:${(bar * 100).toFixed(1)}%;background:${pc(k)}"></span></div>` : ''}
     </div>`;
   }).join('');
@@ -543,20 +786,27 @@ function render() {
   if (S.msg && S.msg.id !== shownMsg) {
     shownMsg = S.msg.id;
     const f = $('#flash');
-    f.textContent = S.msg.t;
+    // erste Zeile groß, weitere Zeilen klein darunter
+    f.innerHTML = S.msg.t.split('\n').map((l, k) => k ? `<small>${esc(l)}</small>` : esc(l)).join('');
     f.classList.remove('go');
     void f.offsetWidth;
     f.classList.add('go');
   }
 
+  $('#kp').hidden = !!W;            // nach dem Sieg keine Eingabe mehr
   keypad.setSimple(isX01(S.mode) ? null : v.quick);
   keypad.lock(S.win < 0 && P.bot ? 'Bot wirft …' : '');
 }
+
+let winTimer = null;
+const WIN_PAUSE = 3200;   // so lange bleibt der Sieg sichtbar (ms)
 
 function commit() {
   store.set('dart-state', S);
   render();
   scheduleBot();
+  clearTimeout(winTimer);
+  if (S && S.win >= 0 && !S.train) winTimer = setTimeout(() => quitGame(true), WIN_PAUSE);  // Training bleibt stehen
 }
 
 
@@ -652,6 +902,12 @@ function createKeypad(el, out) {
    ========================================================= */
 
 let setupStep = 'opp'; // 'opp' = Gegner wählen, 'cfg' = Einstellungen
+let lastResult = null; // { name, mode } des zuletzt beendeten Spiels
+const resultOf = s => ({
+  name: s.p[s.win].name,
+  score: s.legsToWin > 1 ? legScore(s) : '',
+  mode: modeName(s) + (s.legsToWin > 1 ? ' · ' + (s.format === 'bo' ? 'Best of ' : 'First to ') + s.legs : '')
+});
 
 function renderSetup() {
   const c = CFG, hj = c.mode === 'hj', vsBot = c.opp === 'bot';
@@ -660,14 +916,23 @@ function renderSetup() {
   // ---- Schritt 1: gegen wen? ----
   if (setupStep === 'opp') {
     $('#setupBody').innerHTML = `${close}
-      <div class="brand">Dart</div>
-      <h2>Gegen wen spielst du?</h2>
+      <div class="brand">Dart<span>Counter</span></div>
+      ${lastResult ? `
+      <div class="result">
+        <div><span class="lab">Letztes Spiel · ${esc(lastResult.mode)}</span><b>${esc(lastResult.name)} gewinnt${lastResult.score ? ' ' + esc(lastResult.score) : ''}</b></div>
+        <button class="pri" data-a="rematch">Revanche</button>
+      </div>` : ''}
+      <h2>Was möchtest du spielen?</h2>
       <div class="pick">
         <button data-opp="human"><b>Gegen Menschen</b><span>Zwei oder mehr Spieler am selben Board</span></button>
-        <button data-opp="bot"><b>Gegen den Bot</b><span>Allein trainieren – leicht, mittel oder Profi</span></button>
+        <button data-opp="bot"><b>Gegen den Bot</b><span>Allein spielen mit einstellbarem Average</span></button>
+        <button data-opp="train"><b>Training</b><span>Checkouts und Doppel üben – mit Bestwerten</span></button>
       </div>`;
     return;
   }
+
+  // ---- Schritt 2a: Training ----
+  if (c.opp === 'train') return renderTrainSetup();
 
   // ---- Schritt 2: Einstellungen ----
   // Bei Hase & Jäger gegen Menschen genau zwei Spieler
@@ -707,12 +972,58 @@ function renderSetup() {
     ${isX01(c.mode) ? chips([['1', 'Double-Out'], ['0', 'Single-Out']], c.DO ? '1' : '0', 'data-do') : ''}
     ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
+    <div class="lab">Legs</div>
+    <div class="legs">
+      ${chips([['ft', 'First to'], ['bo', 'Best of']], c.format, 'data-format')}
+      <div class="stepper">
+        <button data-step="-1" aria-label="Weniger Legs" ${c.legs <= 1 ? 'disabled' : ''}>−</button>
+        <b>${c.legs}</b>
+        <button data-step="1" aria-label="Mehr Legs" ${c.legs >= (c.format === 'bo' ? 21 : 11) ? 'disabled' : ''}>+</button>
+      </div>
+    </div>
+    <p class="note">${c.legs === 1 && c.format === 'ft' ? 'Ein einzelnes Leg entscheidet.' : `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Leg' : 'Legs'} gewinnt, holt das Match.`}</p>
     <div class="lab">${vsBot ? 'Dein Name' : 'Spieler'}</div>
     ${nameRows}
     ${!vsBot && !hj ? '<button class="add">+ Spieler</button>' : ''}
     ${botRow}
     ${haseRow}
     <button class="go pri">Spiel starten</button>`;
+}
+
+function renderTrainSetup() {
+  const c = CFG, cot = c.tKind === 'cot';
+  const chips = (items, active, attr) => `<div class="chips">${items.map(([k, t]) =>
+    `<button ${attr}="${k}" class="${String(active) === String(k) ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>`;
+  // Bestwert für die gewählte Einstellung
+  const t = cot ? { kind: 'cot', total: c.cotN, dartsPer: c.cotDarts }
+    : { kind: 'dbl', mode: c.dblMode, seq: c.dblMode === 'all' ? DBL_ALL : [c.dblN], total: c.dblDarts };
+  const rec = trainStore()[trainKey(t)];
+
+  $('#setupBody').innerHTML = `
+    <button class="back" data-a="back">← Zurück</button>
+    <h2>Training</h2>
+    <div class="lab">Übung</div>
+    ${chips([['cot', 'Checkout-Training'], ['dbl', 'Doppel-Training']], c.tKind, 'data-tk')}
+    ${cot ? `
+      <p class="note">Du bekommst einen zufälligen Rest zwischen 40 und 170 und musst ihn per Double-Out auschecken.</p>
+      <div class="lab">Versuche</div>
+      ${chips([[5, '5'], [10, '10'], [20, '20']], c.cotN, 'data-cotn')}
+      <div class="lab">Darts pro Versuch</div>
+      ${chips([[3, '3 · eine Aufnahme'], [6, '6'], [9, '9 · drei Aufnahmen']], c.cotDarts, 'data-cotd')}
+    ` : `
+      <p class="note">Wirf auf das Doppel und tippe nur Treffer oder Miss. Gezählt wird deine Trefferquote.</p>
+      <div class="lab">Ziel</div>
+      ${chips([['all', 'Alle Doppel · je 3 Darts'], ['one', 'Ein Doppel']], c.dblMode, 'data-dblm')}
+      ${c.dblMode === 'one' ? `
+        <div class="lab">Welches Doppel?</div>
+        <div class="chips dbls">${DBL_ALL.map(n => `<button data-dbln="${n}" class="${c.dblN === n ? 'on' : ''}">${n === 25 ? 'Bull' : 'D' + n}</button>`).join('')}</div>
+        <div class="lab">Darts</div>
+        ${chips([[15, '15'], [30, '30'], [60, '60']], c.dblDarts, 'data-dbld')}` : ''}
+    `}
+    <div class="lab">Dein Name</div>
+    <div class="prow"><i style="background:${pc(0)}"></i><input class="nm" data-i="0" value="${esc(c.humans[0] || '')}" maxlength="16" placeholder="Name" aria-label="Name"></div>
+    <div class="bestbox"><span>Bestwert für diese Einstellung</span><b>${rec ? pct(rec.best) : '–'}</b></div>
+    <button class="go pri">Training starten</button>`;
 }
 
 function openSetup() {
@@ -729,8 +1040,24 @@ $('#setup').addEventListener('click', e => {
   else if (d.mode) c.mode = d.mode;
   else if (d.do) c.DO = d.do === '1';
   else if (d.avg) c.botAvg = +d.avg;
+  else if (d.tk) c.tKind = d.tk;
+  else if (d.cotn) c.cotN = +d.cotn;
+  else if (d.cotd) c.cotDarts = +d.cotd;
+  else if (d.dblm) c.dblMode = d.dblm;
+  else if (d.dbln) c.dblN = +d.dbln;
+  else if (d.dbld) c.dblDarts = +d.dbld;
+  else if (d.format && d.format !== c.format) {
+    // gleiche Siegbedingung behalten: First to 3 ↔ Best of 5
+    c.legs = d.format === 'bo' ? legsToWin(c) * 2 - 1 : legsToWin(c);
+    c.format = d.format;
+  }
+  else if (d.step) {
+    const step = c.format === 'bo' ? 2 : 1;   // Best of nur ungerade (kein Unentschieden)
+    c.legs = Math.min(c.format === 'bo' ? 21 : 11, Math.max(1, c.legs + step * +d.step));
+  }
   else if (d.hase) c.hase = +d.hase;
   else if (d.a === 'back') setupStep = 'opp';
+  else if (d.a === 'rematch') { lastResult = null; $('#setup').hidden = true; newGame(CFG); return; }
   else if (d.a === 'close') { $('#setup').hidden = true; return; }
   else if (b.classList.contains('add')) c.humans.push('Spieler ' + (c.humans.length + 1));
   else if (b.classList.contains('rm')) c.humans.splice(+d.i, 1);
@@ -754,14 +1081,16 @@ $('#setup').addEventListener('input', e => {
 $('#now').addEventListener('click', e => {
   const a = e.target.closest('[data-a]');
   if (!a) return;
-  if (a.dataset.a === 'rematch') newGame(CFG);
-  else if (a.dataset.a === 'new') quitGame();
-  else if (a.dataset.a === 'undo') undo();
+  if (a.dataset.a === 'toStart') quitGame(!S.train);
+  else if (a.dataset.a === 'again') newGame(CFG);
 });
 
 // ---- Spiel abbrechen → zurück zum Startbildschirm ----
-function quitGame() {
+// finished = true: Spiel wurde gewonnen → Ergebnis auf dem Startbildschirm zeigen
+function quitGame(finished) {
   clearTimeout(botTimer);
+  clearTimeout(winTimer);
+  lastResult = finished === true && S && S.win >= 0 ? resultOf(S) : null;
   S = null;
   HIST = [];
   store.set('dart-state', null);
@@ -771,13 +1100,14 @@ function quitGame() {
   $('#list').innerHTML = '';
   $('#ov').innerHTML = '';
   for (const n in TXT) { TXT[n].classList.remove('done', 'cur'); TXT[n].style.fill = ''; }
+  $('#kp').hidden = false;
   render();
   openSetup();
 }
 
 $('#quitBtn').onclick = () => { $('#confirm').hidden = false; $('#stayBtn').focus(); };
 $('#stayBtn').onclick = () => { $('#confirm').hidden = true; };
-$('#quitYes').onclick = quitGame;
+$('#quitYes').onclick = () => quitGame(false);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#confirm').hidden = true; });
 
 
@@ -788,6 +1118,11 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#confirm'
 buildBoard();
 const keypad = createKeypad($('#kp'), handle);
 
+// Falls früher einmal ein Offline-Speicher (Service Worker) aktiv war: wieder abmelden
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+}
+
 if (S && Array.isArray(S.p) && S.win < 0) { render(); scheduleBot(); }
-else { if (S) render(); openSetup(); }
+else { if (S && S.win >= 0 && !S.train) lastResult = resultOf(S); openSetup(); }
 }
