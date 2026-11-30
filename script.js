@@ -15,7 +15,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const isX01 = m => m === '501' || m === '301';
 const modeName = s => s.train ? trainName(s.train)
   : MODES.find(x => x[0] === s.mode)[1] + (isX01(s.mode) ? (s.DO ? ' · Double-Out' : ' · Single-Out') : '');
-const trainName = t => t.kind === 'cot' ? 'Checkout-Training'
+const trainName = t => t.kind === 'cot' ? 'Checkout-Training · ' + rangeName(t)
   : 'Doppel-Training · ' + (t.mode === 'all' ? 'alle Doppel' : lbl(2, t.seq[0]));
 const startScore = mode => mode === '501' ? 501 : mode === '301' ? 301 : 0;
 
@@ -39,9 +39,9 @@ THROWS.push({ m: 1, n: 25, v: 25 }, { m: 2, n: 25, v: 50 });
 
 // Je kleiner die Kosten, desto beliebter der Wurf
 const setupCost = t => t.m === 3
-  ? (t.n === 20 ? 0 : t.n === 19 ? .6 : t.n === 18 ? 1.2 : t.n >= 15 ? 1.6 : 2.4)
+  ? (t.n === 20 ? 0 : t.n === 19 ? .6 : t.n === 18 ? 1.2 : t.n >= 15 ? 1.6 : 3.6)   // kleine Triples: lieber Single
   : t.m === 1 ? (t.n === 25 ? 3.5 : t.n >= 16 ? 2.8 : 3) : (t.n === 25 ? 4.5 : 4.2);
-const FINISH_PREF = { 20: 0, 16: 0, 8: .6, 10: .6, 12: .8, 18: 1, 4: 1.2, 6: 1.3, 14: 1.3, 2: 1.6, 25: 2.2 };
+const FINISH_PREF = { 20: 0, 16: 0, 8: .6, 10: .6, 12: .8, 18: 1, 4: 1.2, 6: 1.3, 14: 1.3, 2: 2.6, 1: 3, 25: 2.2 };   // D1/D2 ungern
 const finishCost = (t, DO) => DO ? (FINISH_PREF[t.n] ?? 1.5) : (t.m === 1 ? 0 : t.m === 2 ? .5 : 1) + (t.n === 25 ? 1 : 0);
 
 const ckCache = {};
@@ -69,7 +69,47 @@ function checkout(rem, darts, DO) {
     };
     search(rem, [], 0);
   }
+  // Stell-Darts sortieren: „große“ Triple zuerst (z. B. 121 = T20 · T15 · D8 statt T15 · T20 · D8)
+  if (best && best.length > 2) best = [...best.slice(0, -1).sort((a, b) => setupCost(a) - setupCost(b)), best[best.length - 1]];
   return ckCache[key] = best;
+}
+
+
+// Wie viele Darts braucht man mindestens für diesen Rest? (Infinity = nicht checkbar)
+function dartsNeeded(rest, DO = true) {
+  for (let k = 1; k <= 3; k++) if (checkout(rest, k, DO)) return k;
+  return Infinity;
+}
+const GOOD_LEAVES = [40, 32, 36, 16, 24, 20, 8, 12, 50];   // beliebte Reste vor dem Doppel
+
+// Hinweis für den aktuellen Rest:
+// – Finish mit den Darts dieser Aufnahme möglich → Checkout-Weg
+// – sonst, wenn danach noch Darts kommen → worauf man sich stellen soll + Weg für die nächste Aufnahme
+function finishHint(rem, left, DO, moreDarts) {
+  const fmt = path => path.map(t => lbl(t.m, t.n)).join(' · ');
+  const ck = left > 0 ? checkout(rem, left, DO) : null;
+  if (ck) return { ck, hint: '<em>Checkout</em> ' + fmt(ck) };
+  if (rem > (DO ? 170 : 180) + 60 * left || moreDarts <= 0) {
+    return { ck: [], hint: moreDarts <= 0 && rem <= 170 ? '<em>Mit den restlichen Darts nicht mehr checkbar</em>' : '' };
+  }
+  // Besten Stell-Wurf suchen: danach möglichst wenige Darts zum Finish, gern ein beliebter Rest
+  let best = null, bestScore = Infinity;
+  for (const t of THROWS) {
+    const rest = rem - t.v;
+    if (rest < 2) continue;
+    const need = dartsNeeded(rest, DO);
+    if (need > Math.min(3, moreDarts)) continue;
+    const g = GOOD_LEAVES.indexOf(rest);                       // je weiter vorne, desto beliebter
+    const score = need * 10 + (g < 0 ? 4 : g * .3) + setupCost(t) * .5;
+    if (score < bestScore) { bestScore = score; best = { t, rest }; }
+  }
+  if (!best) return { ck: [], hint: '' };
+  const next = checkout(best.rest, 3, DO);
+  return {
+    ck: [best.t],
+    hint: `<em>Stell dich:</em> ${lbl(best.t.m, best.t.n)} <em>→ Rest ${best.rest}</em>`
+      + (next ? ` <em>· danach</em> ${fmt(next)}` : '')
+  };
 }
 
 
@@ -95,6 +135,8 @@ const DEFAULT_CFG = {
   tKind: 'cot',             // 'cot' = Checkout-Training, 'dbl' = Doppel-Training
   cotN: 10,                 // Anzahl Versuche
   cotDarts: 9,              // Darts pro Versuch
+  cotRange: 'all',          // 'all', 'd1', 'd2', 'd3' (1-/2-/3-Dart-Finishes) oder 'custom'
+  cotMin: 20, cotMax: 170,  // eigener Bereich
   dblMode: 'all',           // 'all' = alle Doppel der Reihe nach, 'one' = ein Doppel
   dblN: 16,                 // gewähltes Doppel
   dblDarts: 30              // Darts auf ein Doppel
@@ -273,22 +315,41 @@ function handle(a) {
 
 const DBL_ALL = [...Array.from({ length: 20 }, (_, k) => k + 1), 25];   // D1 … D20, Bull
 
-// Zufälliger Rest zwischen 40 und 170, der mit 3 Darts checkbar ist (keine „Bogey“-Zahlen wie 169)
+// Alle Reste, die zum gewählten Bereich passen (nur checkbare Zahlen, also keine „Bogeys“ wie 169)
+function checkoutPool(range, lo, hi) {
+  const pool = [];
+  for (let r = 2; r <= 170; r++) {
+    const need = dartsNeeded(r);
+    if (need === Infinity) continue;
+    if (range === 'all' && r >= 20) pool.push(r);
+    else if (range === 'd1' && need === 1) pool.push(r);
+    else if (range === 'd2' && need === 2 && r >= 20) pool.push(r);
+    else if (range === 'd3' && need === 3) pool.push(r);
+    else if (range === 'custom' && r >= lo && r <= hi) pool.push(r);
+  }
+  return pool;
+}
+const RANGES = [['all', 'Alle · 20–170'], ['d1', '1-Dart · Doppel'], ['d2', '2-Dart-Finishes'], ['d3', '3-Dart-Finishes'], ['custom', 'Eigener Bereich']];
+const rangeName = t => t.range === 'custom' ? `${t.lo}–${t.hi}` : RANGES.find(r => r[0] === t.range)[1];
+
 function randomCheckout() {
+  const pool = S.train.pool;
   let r;
-  do r = 40 + Math.floor(Math.random() * 131); while (!checkout(r, 3, true));
+  do r = pool[Math.floor(Math.random() * pool.length)];
+  while (pool.length > 1 && r === S.train.start);   // nicht zweimal hintereinander dieselbe Zahl
   return r;
 }
 
 // Schlüssel, unter dem Bestwerte gespeichert werden – je Übung und Einstellung
-const trainKey = t => t.kind === 'cot' ? `cot-${t.total}-${t.dartsPer}`
+const trainKey = t => t.kind === 'cot' ? `cot-${t.total}-${t.dartsPer}-${t.range === 'custom' ? t.lo + '-' + t.hi : t.range}`
   : t.mode === 'all' ? 'dbl-all' : `dbl-${t.seq[0]}-${t.total}`;
 const trainStore = () => store.get('dart-train', {});
 
 function newTraining(cfg) {
   const name = String(cfg.humans[0] || '').trim().slice(0, 16) || 'Du';
   const T = cfg.tKind === 'cot'
-    ? { kind: 'cot', total: cfg.cotN, dartsPer: cfg.cotDarts, i: 0, used: 0, ok: 0, okDarts: 0, start: 0, log: [] }
+    ? { kind: 'cot', total: cfg.cotN, dartsPer: cfg.cotDarts, i: 0, used: 0, ok: 0, okDarts: 0, start: 0, log: [],
+        range: cfg.cotRange, lo: cfg.cotMin, hi: cfg.cotMax, pool: checkoutPool(cfg.cotRange, cfg.cotMin, cfg.cotMax) }
     : { kind: 'dbl', mode: cfg.dblMode, seq: cfg.dblMode === 'all' ? DBL_ALL : [cfg.dblN],
         total: cfg.dblMode === 'all' ? DBL_ALL.length * 3 : cfg.dblDarts, idx: 0, used: 0, hits: 0, stat: {} };
   S = {
@@ -396,9 +457,10 @@ function trainView() {
   if (T.kind === 'cot') {
     o.big = P.rem;
     const left = Math.min(3 - S.turn.length, T.dartsPer - T.used);
-    const ck = S.win < 0 ? checkout(P.rem, left, true) : null;
-    if (ck) { o.ck = ck; o.hint = '<em>Checkout</em> ' + ck.map(t => lbl(t.m, t.n)).join(' · '); }
-    else if (S.win < 0) o.hint = `<em>Mit ${left} ${left === 1 ? 'Dart' : 'Darts'} kein Finish – stell dich</em>`;
+    if (S.win < 0) {
+      const h = finishHint(P.rem, left, true, T.dartsPer - T.used - left);
+      o.ck = h.ck; o.hint = h.hint;
+    }
     o.info = `Versuch <b>${Math.min(T.i + 1, T.total)}</b> von ${T.total} · noch <b>${T.dartsPer - T.used}</b> Darts · <b>${T.ok}</b> geschafft`;
     return o;
   }
@@ -679,8 +741,11 @@ function view() {
 
   if (isX01(S.mode)) {
     o.big = P.rem;
-    const ck = S.win < 0 ? checkout(P.rem, 3 - S.turn.length, S.DO) : null;
-    if (ck) { o.ck = ck; o.hint = '<em>Checkout</em> ' + ck.map(t => lbl(t.m, t.n)).join(' · '); }
+    // Hinweis nur in Finish-Nähe – oder wenn in dieser Aufnahme schon geworfen wurde
+    if (S.win < 0 && (P.rem <= (S.DO ? 170 : 180) || (S.turn.length > 0 && P.rem <= 290))) {
+      const h = finishHint(P.rem, 3 - S.turn.length, S.DO, Infinity);
+      o.ck = h.ck; o.hint = h.hint;
+    }
     return o;
   }
 
@@ -995,7 +1060,7 @@ function renderTrainSetup() {
   const chips = (items, active, attr) => `<div class="chips">${items.map(([k, t]) =>
     `<button ${attr}="${k}" class="${String(active) === String(k) ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>`;
   // Bestwert für die gewählte Einstellung
-  const t = cot ? { kind: 'cot', total: c.cotN, dartsPer: c.cotDarts }
+  const t = cot ? { kind: 'cot', total: c.cotN, dartsPer: c.cotDarts, range: c.cotRange, lo: c.cotMin, hi: c.cotMax }
     : { kind: 'dbl', mode: c.dblMode, seq: c.dblMode === 'all' ? DBL_ALL : [c.dblN], total: c.dblDarts };
   const rec = trainStore()[trainKey(t)];
 
@@ -1005,7 +1070,17 @@ function renderTrainSetup() {
     <div class="lab">Übung</div>
     ${chips([['cot', 'Checkout-Training'], ['dbl', 'Doppel-Training']], c.tKind, 'data-tk')}
     ${cot ? `
-      <p class="note">Du bekommst einen zufälligen Rest zwischen 40 und 170 und musst ihn per Double-Out auschecken.</p>
+      <p class="note">Du bekommst einen zufälligen Rest aus dem gewählten Bereich und musst ihn per Double-Out auschecken.</p>
+      <div class="lab">Bereich</div>
+      ${chips(RANGES, c.cotRange, 'data-cotr')}
+      ${c.cotRange === 'custom' ? `
+        <div class="legs" style="margin-top:8px">
+          <span class="small">von</span>
+          <div class="stepper"><button data-rng="min:-10" ${c.cotMin <= 20 ? 'disabled' : ''} aria-label="Untergrenze kleiner">−</button><b>${c.cotMin}</b><button data-rng="min:10" ${c.cotMin >= c.cotMax ? 'disabled' : ''} aria-label="Untergrenze größer">+</button></div>
+          <span class="small">bis</span>
+          <div class="stepper"><button data-rng="max:-10" ${c.cotMax <= c.cotMin ? 'disabled' : ''} aria-label="Obergrenze kleiner">−</button><b>${c.cotMax}</b><button data-rng="max:10" ${c.cotMax >= 170 ? 'disabled' : ''} aria-label="Obergrenze größer">+</button></div>
+        </div>` : ''}
+      <p class="note">${checkoutPool(c.cotRange, c.cotMin, c.cotMax).length} mögliche Reste${c.cotRange === 'd2' ? ' – z. B. 61, 100, 110' : c.cotRange === 'd3' ? ' – z. B. 121, 141, 170' : ''}</p>
       <div class="lab">Versuche</div>
       ${chips([[5, '5'], [10, '10'], [20, '20']], c.cotN, 'data-cotn')}
       <div class="lab">Darts pro Versuch</div>
@@ -1043,6 +1118,12 @@ $('#setup').addEventListener('click', e => {
   else if (d.tk) c.tKind = d.tk;
   else if (d.cotn) c.cotN = +d.cotn;
   else if (d.cotd) c.cotDarts = +d.cotd;
+  else if (d.cotr) c.cotRange = d.cotr;
+  else if (d.rng) {
+    const [which, delta] = d.rng.split(':');
+    if (which === 'min') c.cotMin = Math.max(20, Math.min(c.cotMax, c.cotMin + +delta));
+    else c.cotMax = Math.min(170, Math.max(c.cotMin, c.cotMax + +delta));
+  }
   else if (d.dblm) c.dblMode = d.dblm;
   else if (d.dbln) c.dblN = +d.dbln;
   else if (d.dbld) c.dblDarts = +d.dbld;
