@@ -1,0 +1,793 @@
+'use strict';
+{
+/* =========================================================
+   Konstanten & Hilfsfunktionen
+   ========================================================= */
+
+// Reihenfolge der Felder im Uhrzeigersinn, oben beginnend
+const ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+const COLORS = ['#ff5c47', '#4fb3ff', '#b48cff', '#f2c94c', '#5fd3a8', '#ff8fc7'];
+const MODES = [['501', '501'], ['301', '301'], ['atc', 'Around the Clock'], ['hj', 'Hase & Jäger']];
+
+const $ = s => document.querySelector(s);
+const pc = i => COLORS[i % COLORS.length];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isX01 = m => m === '501' || m === '301';
+const modeName = s => MODES.find(x => x[0] === s.mode)[1] + (isX01(s.mode) ? (s.DO ? ' · Double-Out' : ' · Single-Out') : '');
+
+// Beschriftung eines Wurfs: m = Multiplikator (1–3), n = Zahl (0 = daneben, 25 = Bull)
+const lbl = (m, n) => !n ? '–' : n === 25 ? (m === 2 ? 'Bull' : '25') : (m === 3 ? 'T' : m === 2 ? 'D' : '') + n;
+
+// localStorage mit Absicherung
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* egal */ } }
+};
+
+
+/* =========================================================
+   Checkout-Rechner (501/301)
+   ========================================================= */
+
+const THROWS = [];
+for (let n = 1; n <= 20; n++) for (const m of [1, 2, 3]) THROWS.push({ m, n, v: m * n });
+THROWS.push({ m: 1, n: 25, v: 25 }, { m: 2, n: 25, v: 50 });
+
+// Je kleiner die Kosten, desto beliebter der Wurf
+const setupCost = t => t.m === 3
+  ? (t.n === 20 ? 0 : t.n === 19 ? .6 : t.n === 18 ? 1.2 : t.n >= 15 ? 1.6 : 2.4)
+  : t.m === 1 ? (t.n === 25 ? 3.5 : t.n >= 16 ? 2.8 : 3) : (t.n === 25 ? 4.5 : 4.2);
+const FINISH_PREF = { 20: 0, 16: 0, 8: .6, 10: .6, 12: .8, 18: 1, 4: 1.2, 6: 1.3, 14: 1.3, 2: 1.6, 25: 2.2 };
+const finishCost = (t, DO) => DO ? (FINISH_PREF[t.n] ?? 1.5) : (t.m === 1 ? 0 : t.m === 2 ? .5 : 1) + (t.n === 25 ? 1 : 0);
+
+const ckCache = {};
+function checkout(rem, darts, DO) {
+  if (darts < 1 || rem < 1 || rem > (DO ? 170 : 180)) return null;
+  const key = rem + '|' + darts + '|' + DO;
+  if (key in ckCache) return ckCache[key];
+
+  const finishers = THROWS.filter(t => !DO || t.m === 2);
+  let best = null, bestCost = Infinity;
+
+  // Erst mit 1 Dart suchen, dann 2, dann 3
+  for (let d = 1; d <= darts && !best; d++) {
+    const search = (left, path, cost) => {
+      if (path.length === d - 1) {
+        for (const f of finishers) {
+          if (f.v === left) {
+            const c = cost + finishCost(f, DO);
+            if (c < bestCost) { bestCost = c; best = [...path, f]; }
+          }
+        }
+        return;
+      }
+      for (const t of THROWS) if (t.v < left) search(left - t.v, [...path, t], cost + setupCost(t));
+    };
+    search(rem, [], 0);
+  }
+  return ckCache[key] = best;
+}
+
+
+/* =========================================================
+   Spiellogik
+   ========================================================= */
+
+let S = store.get('dart-state', null);   // aktueller Spielstand
+let HIST = [];                            // für "Zurück"
+const DEFAULT_CFG = {
+  mode: '501', DO: true, hase: 0,
+  opp: 'bot',               // 'bot' = gegen den Bot, 'human' = gegen Menschen
+  humans: ['Tim', 'Spieler 2'],
+  botAvg: 50                // gewünschter 3-Dart-Average des Bots (25–100)
+};
+let CFG = { ...DEFAULT_CFG, ...store.get('dart-cfg2', {}) };
+if (!Array.isArray(CFG.humans)) CFG.humans = [...DEFAULT_CFG.humans];
+CFG.botAvg = Math.min(100, Math.max(25, CFG.botAvg | 0 || 50));
+
+// Spielerliste aus der Auswahl bauen
+function playersFromCfg(c) {
+  const names = c.humans.map(n => String(n || '').trim().slice(0, 16));
+  if (c.opp === 'bot') {
+    return [{ name: names[0] || 'Du', bot: 0 }, { name: 'Bot', bot: c.botAvg }];
+  }
+  const list = names.map((n, i) => ({ name: n || 'Spieler ' + (i + 1), bot: 0 }));
+  return c.mode === 'hj' ? list.slice(0, 2) : list;
+}
+
+// Around the Clock: nächstes Ziel (1–20, danach Bull)
+const atcTarget = P => P.pos < 20 ? P.pos + 1 : 25;
+
+// Hase & Jäger: Spieler 1 startet auf D20, Spieler 2 auf D3 (10 Felder weiter)
+const hjTarget = (s, i) => {
+  const P = s.p[i];
+  if (i === s.hase && P.pos >= 20) return 25;      // Hase hat die Runde geschafft → Bull
+  return ORDER[((i ? 10 : 0) + P.pos) % 20];
+};
+
+function newGame(cfg) {
+  const start = cfg.mode === '501' ? 501 : cfg.mode === '301' ? 301 : 0;
+  const players = playersFromCfg(cfg);
+  S = {
+    mode: cfg.mode,
+    DO: !!cfg.DO,
+    hase: cfg.hase ? 1 : 0,
+    p: players.map(x => ({
+      name: String(x.name || '').trim().slice(0, 16) || 'Spieler',
+      bot: x.bot | 0,   // 0 = Mensch, sonst Average des Bots
+      rem: start, pos: 0, darts: 0, scored: 0, best: 0
+    })),
+    cur: 0,       // wer ist dran
+    turn: [],     // Würfe der aktuellen Aufnahme
+    tr: start,    // Restpunkte zu Beginn der Aufnahme (für Bust)
+    last: null,   // letzte Aufnahme
+    win: -1,      // Index des Gewinners
+    msg: null     // Einblender
+  };
+  HIST = [];
+  lastHistLen = 0;
+  commit();
+}
+
+const flash = t => { S.msg = { t, id: Math.random().toString(36).slice(2) }; };
+
+function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt)
+  if (!S || S.win >= 0) return;
+  HIST.push(JSON.stringify(S));
+  if (HIST.length > 300) HIST.shift();
+
+  const i = S.cur, P = S.p[i];
+  S.msg = null;
+  const d = { m, n };
+  // Einschlagpunkt für die Pfeil-Animation (auf 0,1 mm gerundet, damit der Spielstand klein bleibt)
+  const aimed = S.mode === 'atc' ? { m: 1, n: atcTarget(P) } : S.mode === 'hj' ? { m: 2, n: hjTarget(S, i) } : null;
+  d.p = (pt || landingPoint(m, n, aimed)).map(v => Math.round(v * 10) / 10);
+  S.turn.push(d);
+  P.darts++;
+  const value = n ? m * n : 0;
+
+  if (isX01(S.mode)) {
+    const rest = P.rem - value;
+    const bust = rest < 0 || (S.DO && rest === 1) || (rest === 0 && S.DO && m !== 2);
+    if (bust) { P.rem = S.tr; flash('Bust'); return endTurn(true); }
+    P.rem = rest;
+    if (rest === 0) {
+      P.scored += S.tr; P.best = Math.max(P.best, S.tr);
+      S.win = i; flash(S.tr + ' Checkout!');
+      return commit();
+    }
+  } else if (S.mode === 'atc') {
+    const t = atcTarget(P);
+    d.t = { m: 1, n: t, all: true };          // worauf geworfen wurde (für die Miss-Animation)
+    d.ok = n === t;
+    if (d.ok) {
+      P.pos++;
+      if (P.pos > 20) { S.win = i; flash(P.name + ' gewinnt'); return commit(); }
+    }
+  } else {
+    d.t = { m: 2, n: hjTarget(S, i) };
+    d.ok = m === 2 && n === d.t.n;
+    if (d.ok) {
+      P.pos++;
+      const h = S.p[S.hase].pos, j = S.p[1 - S.hase].pos;
+      if (i === S.hase && h > 20) { S.win = i; flash('Hase entkommt!'); return commit(); }
+      if (i !== S.hase && j - 10 > h) { S.win = i; flash('Jäger hat den Hasen!'); return commit(); }
+    }
+  }
+
+  if (S.turn.length >= 3) return endTurn(false);
+  commit();
+}
+
+function endTurn(bust) {
+  const P = S.p[S.cur];
+  const sum = bust ? 0 : S.turn.reduce((a, d) => a + (d.n ? d.m * d.n : 0), 0);
+  if (isX01(S.mode)) {
+    P.scored += sum;
+    P.best = Math.max(P.best, sum);
+    if (sum === 180) flash('180!');
+    else if (sum >= 100) flash(String(sum));
+  }
+  S.last = { pi: S.cur, d: S.turn, sum, bust };
+  S.turn = [];
+  S.cur = (S.cur + 1) % S.p.length;
+  S.tr = S.p[S.cur].rem;
+  commit();
+}
+
+function undo() {
+  if (!HIST.length) return;
+  // Bot-Würfe mit zurücknehmen, bis wieder ein Mensch dran ist
+  do { S = JSON.parse(HIST.pop()); } while (HIST.length && S.win < 0 && S.p[S.cur].bot);
+  S.msg = null;
+  commit();
+}
+
+function handle(a) {
+  if (a.t === 'dart') {
+    let m = a.m | 0, n = a.n | 0;
+    if (n === 0) m = 1;
+    if (n === 25 && m === 3) return;
+    if (!S || S.p[S.cur].bot) return;
+    dart(m, n);
+  } else if (a.t === 'undo') undo();
+}
+
+
+/* =========================================================
+   Bot: zielt auf ein Feld und streut zufällig
+   ========================================================= */
+
+// Per Simulation kalibriert: gewünschter Spiel-Average (501, Double-Out) → Streuung in mm
+// (berücksichtigt schon, dass das Auschecken den Schnitt drückt)
+const AVG_TO_SPREAD = [[25, 30], [30, 25], [35, 22], [40, 19.7], [45, 17], [50, 15.4], [55, 13.9], [60, 12.8],
+  [65, 11.5], [70, 10.6], [75, 9.6], [80, 8.9], [85, 7.9], [90, 7.2], [95, 6.5], [100, 5.9]];
+// Streuung (mm) → Trefferquote pro Dart auf ein Doppel in %
+const RATE_TO_SPREAD = [[2.6, 50], [3.9, 40], [5, 35], [6.4, 30], [8.5, 26], [10.8, 22], [15.1, 18], [19.5, 15],
+  [25.4, 12], [30.6, 10], [34.2, 9], [38.3, 8], [43, 7], [49.7, 6]];
+
+// Lineare Interpolation in einer Tabelle [[x, y], …]
+function interp(table, x) {
+  if (x <= table[0][0]) return table[0][1];
+  for (let k = 1; k < table.length; k++) {
+    const [x1, y1] = table[k - 1], [x2, y2] = table[k];
+    if (x <= x2) return y1 + (y2 - y1) * (x - x1) / (x2 - x1);
+  }
+  return table[table.length - 1][1];
+}
+
+// Checkout-Quote (Treffer pro Dart aufs Doppel) steigt mit dem Average – grob wie bei echten Spielern
+const doubleRate = avg => Math.min(45, Math.max(2.6, 4 + (avg - 25) * 0.48));
+const botSpread = (avg, onDouble) => onDouble ? interp(RATE_TO_SPREAD, doubleRate(avg)) : interp(AVG_TO_SPREAD, avg);
+const botLabel = avg => 'Bot · Ø ' + avg;
+
+const gauss = () => {
+  let u = 0, v = 0;
+  while (!u) u = Math.random();
+  while (!v) v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+};
+
+// Zielpunkt eines Feldes in mm (Mittelpunkt = 0,0)
+function aimPoint(m, n) {
+  if (n === 25) return [0, 0];
+  const a = (-90 + ORDER.indexOf(n) * 18) * Math.PI / 180;
+  const r = m === 3 ? 103 : m === 2 ? 166 : 135;
+  return [r * Math.cos(a), r * Math.sin(a)];
+}
+
+// Zufälliger Punkt innerhalb eines Feldes – dort steckt der Pfeil bei manueller Eingabe
+const rnd = (a, b) => a + Math.random() * (b - a);
+function landingPoint(m, n, aimed) {
+  const polar = (r, deg) => [r * Math.cos(deg * Math.PI / 180), r * Math.sin(deg * Math.PI / 180)];
+  const angleOf = k => -90 + ORDER.indexOf(k) * 18;
+
+  if (!n) {
+    // Miss bei Around the Clock / Hase & Jäger: knapp neben dem Ziel einschlagen
+    if (aimed && aimed.n !== 25) {
+      const r = aimed.m === 2 ? rnd(150, 176) : rnd(40, 158);
+      return polar(r, angleOf(aimed.n) + (Math.random() < .5 ? -1 : 1) * rnd(11, 22));
+    }
+    if (aimed) return polar(rnd(20, 40), rnd(0, 360));   // Bull verfehlt
+    return polar(rnd(173, 182), rnd(0, 360));            // 501/301: neben die Scheibe
+  }
+  if (n === 25) return polar(m === 2 ? rnd(0, 5) : rnd(8.5, 14.5), rnd(0, 360));
+  const r = m === 3 ? rnd(100.5, 105.5) : m === 2 ? rnd(163.5, 168.5)
+    : (Math.random() < .5 ? rnd(25, 95) : rnd(112, 158));
+  return polar(r, angleOf(n) + rnd(-6.5, 6.5));
+}
+
+// Welches Feld liegt an Punkt x,y? (echte Scheibenmaße in mm)
+function fieldAt(x, y) {
+  const r = Math.hypot(x, y);
+  if (r <= 6.35) return [2, 25];
+  if (r <= 15.9) return [1, 25];
+  if (r > 170) return [1, 0];
+  const i = ((Math.round((Math.atan2(y, x) * 180 / Math.PI + 90) / 18) % 20) + 20) % 20;
+  return [r >= 162 ? 2 : (r >= 99 && r <= 107) ? 3 : 1, ORDER[i]];
+}
+
+function botAim() {
+  const P = S.p[S.cur];
+  if (S.mode === 'atc') return { m: 1, n: atcTarget(P) };
+  if (S.mode === 'hj') return { m: 2, n: hjTarget(S, S.cur) };
+
+  const ck = checkout(P.rem, 3 - S.turn.length, S.DO);
+  if (ck) return ck[0];
+  if (!S.DO || P.rem >= 100) return { m: 3, n: 20 };
+
+  // Auf ein gutes Doppel stellen
+  for (const g of [40, 32, 36, 24, 16, 20, 8, 12, 28, 38, 34, 30, 26, 22, 18, 14, 10, 6, 4, 2]) {
+    const s = P.rem - g;
+    if (s >= 1 && s <= 20) return { m: 1, n: s };
+    if (s > 0 && s % 3 === 0 && s / 3 <= 20) return { m: 3, n: s / 3 };
+  }
+  return P.rem - 60 >= 2 ? { m: 3, n: 20 } : { m: 1, n: Math.max(1, Math.min(20, P.rem - 2)) };
+}
+
+let botTimer = null;
+function scheduleBot() {
+  clearTimeout(botTimer);
+  if (!S || S.win >= 0 || !S.p[S.cur].bot) return;
+  botTimer = setTimeout(() => {
+    if (!S || S.win >= 0 || !S.p[S.cur].bot) return;
+    const aim = botAim();
+    const [x, y] = aimPoint(aim.m, aim.n);
+    const sd = botSpread(S.p[S.cur].bot, aim.m === 2 || aim.n === 25);
+    const px = x + gauss() * sd, py = y + gauss() * sd;
+    const [m, n] = fieldAt(px, py);
+    dart(m, n, [px, py]);
+  }, S.turn.length ? 950 : 1500);
+}
+
+
+/* =========================================================
+   Dartscheibe (SVG)
+   ========================================================= */
+
+const SEG = {};  // Schlüssel → <path>-Element
+const PATHS = {}; // Schlüssel → Pfad-Daten (für Umrandungen)
+const TXT = {};   // Zahl → <text>-Element am Rand
+
+// Welche Segmente gehören zu einem Wurf? all = alle Ringe einer Zahl
+const segKeys = (m, n, all) => !n ? []
+  : n === 25 ? (all ? ['B25', 'B50'] : m === 2 ? ['B50'] : ['B25'])
+  : all ? ['S1-' + n, 'S2-' + n, 'T-' + n, 'D-' + n]
+  : m === 1 ? ['S1-' + n, 'S2-' + n] : m === 2 ? ['D-' + n] : ['T-' + n];
+
+function buildBoard() {
+  const R = Math.PI / 180;
+  const pt = (r, a) => `${(r * Math.cos(a * R)).toFixed(2)} ${(r * Math.sin(a * R)).toFixed(2)}`;
+  const arc = (r1, r2, a1, a2) => `M${pt(r1, a1)}L${pt(r2, a1)}A${r2} ${r2} 0 0 1 ${pt(r2, a2)}L${pt(r1, a2)}A${r1} ${r1} 0 0 0 ${pt(r1, a1)}Z`;
+  const circle = r => `M${r} 0A${r} ${r} 0 1 1 ${-r} 0A${r} ${r} 0 1 1 ${r} 0Z`;
+
+  let h = '<defs><filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>';
+  h += '<circle r="200" fill="#121316"/>';
+
+  ORDER.forEach((n, i) => {
+    const c = -90 + i * 18;
+    const base = i % 2 ? '#2b2f35' : '#1c1f23';
+    const ring = i % 2 ? '#2f5a48' : '#7a3434';
+    const rings = [['S1', 15.9, 99, base], ['T', 99, 107, ring], ['S2', 107, 162, base], ['D', 162, 170, ring]];
+    for (const [k, r1, r2, fill] of rings) {
+      const d = arc(r1, r2, c - 9, c + 9);
+      PATHS[k + '-' + n] = d;
+      h += `<path class="seg" data-k="${k}-${n}" d="${d}" fill="${fill}"/>`;
+    }
+    h += `<text data-n="${n}" x="${(186 * Math.cos(c * R)).toFixed(1)}" y="${(186 * Math.sin(c * R)).toFixed(1)}">${n}</text>`;
+  });
+
+  PATHS.B25 = circle(15.9);
+  PATHS.B50 = circle(6.35);
+  h += `<path class="seg" data-k="B25" d="${PATHS.B25}" fill="#2f5a48"/>`;
+  h += `<path class="seg" data-k="B50" d="${PATHS.B50}" fill="#7a3434"/>`;
+  h += '<g id="ov"></g>';
+
+  $('#board').innerHTML = h;
+  document.querySelectorAll('#board .seg').forEach(e => { SEG[e.dataset.k] = e; });
+  document.querySelectorAll('#board text').forEach(e => { TXT[e.dataset.n] = e; });
+}
+
+let lastHistLen = 0;
+const TARGET_RED = '#ff4d4d';   // Umrandung des Zielfelds
+
+// Ein steckender Pfeil, Spitze bei 0,0 (alle anderen Punkte rechts/unterhalb → Spitze = Drehpunkt)
+const DART_SVG = `
+  <path class="shadow" d="M3 2 L19 29"/>
+  <path class="barrel" d="M0 0 L8 13"/>
+  <path class="shaft" d="M8 13 L15 24"/>
+  <path class="flight" d="M15 24 L26 21 L25 33 L12 32 Z"/>`;
+function paintBoard(v, isNew) {
+  const c = pc(S.cur);
+  let o = '';
+  const fill = (m, n, all, cls, color) => segKeys(m, n, all).forEach(k => {
+    o += `<path class="${cls}" d="${PATHS[k]}" style="--c:${color}"/>`;
+  });
+
+  // 1. Schon erledigte Felder (Around the Clock / Hase & Jäger) ganz leicht eingefärbt
+  if (S.win < 0) v.done.forEach(f => fill(f.m, f.n, f.all, 'done', c));
+
+  // 2. Treffer: aktuelle Aufnahme deutlich, sonst die letzte Aufnahme schwach
+  const now = S.turn.length > 0;
+  const shown = now ? { d: S.turn, pi: S.cur } : S.last;
+  if (shown) {
+    shown.d.forEach((d, k) => {
+      if (d.ok === false) return;               // Fehlwürfe nicht auf der Scheibe einfärben
+      const pop = isNew && k === shown.d.length - 1 ? ' pop' : '';
+      fill(d.m, d.n, false, 'hit' + (now || S.win >= 0 ? '' : ' old') + pop, pc(shown.pi));
+    });
+  }
+
+  // Miss-Animation: Zielfeld blinkt rot, „Miss“ steigt auf
+  const newest = shown && shown.d[shown.d.length - 1];
+  let missTxt = '';
+  if (isNew && newest && newest.ok === false && newest.t) {
+    const t = newest.t;
+    fill(t.m, t.n, t.all, 'missfx', '#ff5c5c');
+    let x = 0, y = -34;
+    if (t.n !== 25) {
+      const a = (-90 + ORDER.indexOf(t.n) * 18) * Math.PI / 180, r = t.m === 2 ? 140 : 128;
+      x = r * Math.cos(a); y = r * Math.sin(a);
+    }
+    missTxt = `<text class="misst" x="${x.toFixed(1)}" y="${y.toFixed(1)}">Miss</text>`;
+  }
+
+  // 3. Nur das Feld, das der aktuelle Spieler treffen muss, rot umrandet; Checkout-Weg gestrichelt weiß
+  if (S.win < 0) {
+    v.targets.filter(t => t.c === c).forEach(t => fill(t.m, t.n, t.all, 'tg', TARGET_RED));
+    v.ck.forEach(t => fill(t.m, t.n, false, 'ck', '#fff'));
+  }
+  // 4. Pfeile: stecken an ihrer Einschlagstelle, der neueste fliegt herein
+  let arrows = '';
+  if (shown) {
+    shown.d.forEach((d, k) => {
+      if (!d.p) return;
+      const fly = isNew && k === shown.d.length - 1 ? ' fly' : '';
+      arrows += `<g transform="translate(${d.p[0]} ${d.p[1]})"><g class="dart${fly}" style="--c:${pc(shown.pi)}">${DART_SVG}</g></g>`;
+    });
+  }
+  $('#ov').innerHTML = o + arrows + missTxt;
+
+  // Zahlen am Rand: erledigt = blass, Ziel = in Spielerfarbe
+  for (const n in TXT) {
+    const t = TXT[n];
+    t.classList.toggle('done', S.win < 0 && v.done.some(f => f.n === +n));
+    t.classList.toggle('cur', S.win < 0 && v.targets.some(f => f.n === +n && f.c === c));
+    t.style.fill = t.classList.contains('cur') ? TARGET_RED : '';
+  }
+}
+
+
+/* =========================================================
+   Anzeige
+   ========================================================= */
+
+// Was für den aktuellen Spieler angezeigt wird
+function view() {
+  const i = S.cur, P = S.p[i];
+  const o = { big: '', hint: '', ck: [], targets: [], quick: null, path: null, done: [], next: null };
+
+  if (isX01(S.mode)) {
+    o.big = P.rem;
+    const ck = S.win < 0 ? checkout(P.rem, 3 - S.turn.length, S.DO) : null;
+    if (ck) { o.ck = ck; o.hint = '<em>Checkout</em> ' + ck.map(t => lbl(t.m, t.n)).join(' · '); }
+    return o;
+  }
+
+  // Reihenfolge der Ziele für den aktuellen Spieler
+  let seq, at;
+  if (S.mode === 'atc') {
+    seq = Array.from({ length: 20 }, (_, k) => ({ m: 1, n: k + 1, all: true }));
+    seq.push({ m: 1, n: 25, all: true });
+    at = P.pos;
+    const t = atcTarget(P);
+    o.big = t === 25 ? 'Bull' : t;
+    o.hint = t === 25 ? '<em>Letztes Ziel:</em> 25 oder Bull' : '<em>Ziel:</em> jedes Feld der ' + t;
+    o.targets = [{ n: t, all: true, c: pc(i) }];
+    o.quick = { m: 1, n: t };
+  } else {
+    const start = i ? 10 : 0;
+    seq = Array.from({ length: 20 }, (_, k) => ({ m: 2, n: ORDER[(start + k) % 20] }));
+    if (i === S.hase) { seq.push({ m: 2, n: 25 }); at = P.pos; }
+    else at = P.pos % 20;                       // Jäger läuft notfalls mehrere Runden
+    const t = hjTarget(S, i);
+    o.big = lbl(2, t);
+    S.p.forEach((_, k) => o.targets.push({ m: 2, n: hjTarget(S, k), c: pc(k) }));
+    const h = S.p[S.hase].pos, j = S.p[1 - S.hase].pos;
+    o.hint = `<em>Hase:</em> noch ${Math.max(0, 21 - h)} bis zur Flucht · <em>Jäger:</em> ${Math.max(0, h + 11 - j)} zum Überholen`;
+    o.quick = { m: 2, n: t };
+  }
+
+  o.done = seq.slice(0, at);
+  o.next = seq[at + 1] || null;
+  o.path = seq.map((f, k) => ({
+    lbl: S.mode === 'atc' ? (f.n === 25 ? 'Bull' : f.n) : lbl(f.m, f.n),
+    st: k < at ? 'done' : k === at ? 'cur' : k === at + 1 ? 'next' : ''
+  }));
+  return o;
+}
+
+let shownMsg = null;
+function render() {
+  $('#quitBtn').hidden = !S || S.win >= 0;
+  if (!S) return;
+  const v = view(), P = S.p[S.cur], W = S.win >= 0 ? S.p[S.win] : null;
+  $('#mode').textContent = modeName(S);
+  const isNew = HIST.length > lastHistLen;   // gerade wurde geworfen → Animation abspielen
+  lastHistLen = HIST.length;
+  paintBoard(v, isNew);
+
+  const role = k => S.mode === 'hj' ? `<span class="tag">${k === S.hase ? 'Hase' : 'Jäger'}</span>` : '';
+  const slots = [0, 1, 2].map(k => {
+    const d = S.turn[k];
+    if (!d) return '<span></span>';
+    const anim = isNew && k === S.turn.length - 1;
+    if (d.ok === false) return `<span class="f miss${anim ? ' shake' : ''}">✕</span>`;
+    return `<span class="f${d.ok ? ' ok' : ''}" style="--c:${pc(S.cur)}">${lbl(d.m, d.n)}</span>`;
+  }).join('');
+  const last = S.last
+    ? `Letzte Aufnahme · ${esc(S.p[S.last.pi].name)}: ${S.last.d.map(d => d.ok === false ? '✕' : lbl(d.m, d.n)).join(' ')}${isX01(S.mode) ? (S.last.bust ? ' = Bust' : ' = ' + S.last.sum) : ''}`
+    : '';
+
+  $('#now').innerHTML = W
+    ? `<div class="who"><i style="background:${pc(S.win)}"></i>Spiel vorbei</div>
+       <div class="big win">${esc(W.name)} gewinnt</div>
+       <div class="acts"><button class="pri" data-a="rematch">Revanche</button><button data-a="new">Neues Spiel</button><button data-a="undo">Letzten Wurf zurück</button></div>`
+    : `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}${P.bot ? `<span class="tag">${botLabel(P.bot)}</span>` : ''}${role(S.cur)}</div>
+       <div class="big">${esc(v.big)}</div>
+       <div class="hint">${v.hint}</div>
+       ${v.path ? `<div class="path" style="--c:${pc(S.cur)}">${v.path.map(p => `<span class="${p.st}">${p.lbl}</span>`).join('')}</div>` : ''}
+       <div class="slots">${slots}</div>
+       <div class="last">${last}</div>`;
+
+  $('#list').innerHTML = S.p.map((q, k) => {
+    let meta = '', value = '', bar = null;
+    if (isX01(S.mode)) {
+      meta = q.darts ? 'Ø ' + (q.scored / q.darts * 3).toFixed(1) : '';
+      value = q.rem;
+    } else if (S.mode === 'atc') {
+      value = q.pos > 20 ? '✓' : (atcTarget(q) === 25 ? 'Bull' : atcTarget(q));
+      bar = q.pos / 21;
+    } else {
+      meta = k === S.hase ? 'Hase' : 'Jäger';
+      value = lbl(2, hjTarget(S, k));
+      bar = k === S.hase ? q.pos / 21 : Math.min(1, q.pos / (S.p[S.hase].pos + 11));
+    }
+    return `<div class="pr ${k === S.cur && S.win < 0 ? 'on' : ''}">
+      <i class="dot" style="background:${pc(k)}"></i><span class="n">${esc(q.name)}</span><span class="m">${meta}</span><b>${esc(value)}</b>
+      ${bar !== null ? `<div class="bar"><span style="width:${(bar * 100).toFixed(1)}%;background:${pc(k)}"></span></div>` : ''}
+    </div>`;
+  }).join('');
+
+  // Einblender abspielen
+  if (S.msg && S.msg.id !== shownMsg) {
+    shownMsg = S.msg.id;
+    const f = $('#flash');
+    f.textContent = S.msg.t;
+    f.classList.remove('go');
+    void f.offsetWidth;
+    f.classList.add('go');
+  }
+
+  keypad.setSimple(isX01(S.mode) ? null : v.quick);
+  keypad.lock(S.win < 0 && P.bot ? 'Bot wirft …' : '');
+}
+
+function commit() {
+  store.set('dart-state', S);
+  render();
+  scheduleBot();
+}
+
+
+/* =========================================================
+   Tastenfeld
+   ========================================================= */
+
+// Anordnung wie ein Taschenrechner: hohe Zahlen oben, 0 = daneben, ⌫ = zurück
+const KEY_ROWS = [
+  [16, 17, 18, 19, 20, 25],
+  [10, 11, 12, 13, 14, 15],
+  [4, 5, 6, 7, 8, 9],
+  [0, 1, 2, 3, null, 'undo']
+];
+
+function createKeypad(el, out) {
+  let mult = 1;      // 1 = Single (Standard), 2 = Double, 3 = Triple
+  let target = null; // gesetzt = einfacher Modus (nur Treffer / Miss)
+
+  const key = k => k === null ? '<span></span>'
+    : k === 'undo' ? '<button class="undo" data-u="1" aria-label="Letzten Wurf zurück">⌫</button>'
+    : `<button data-n="${k}">${k}</button>`;
+
+  el.innerHTML = `
+    <div class="full">
+      <div class="mult"><button data-m="2">Double</button><button data-m="3">Triple</button></div>
+      <div class="nums">${KEY_ROWS.flat().map(key).join('')}</div>
+    </div>
+    <div class="simple" hidden>
+      <button class="hitB" data-a="hit"><b>Treffer</b><span></span></button>
+      <button class="missB" data-a="miss"><b>Miss</b><span>daneben</span></button>
+      <button class="undoS" data-u="1">⌫ Zurück</button>
+    </div>`;
+
+  const bull = el.querySelector('[data-n="25"]');
+  const update = () => {
+    el.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', +b.dataset.m === mult));
+    bull.disabled = mult === 3;                 // Triple-Bull gibt es nicht
+    bull.textContent = mult === 2 ? 'Bull' : '25';
+  };
+  // Nochmal drücken schaltet zurück auf Single
+  const toggle = m => { mult = mult === m ? 1 : m; update(); };
+  const hit = () => { if (target) out({ t: 'dart', m: target.m, n: target.n }); };
+  const miss = () => out({ t: 'dart', m: 1, n: 0 });
+
+  el.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (e.detail) b.blur();   // nach Mausklick Fokus lösen, damit Enter immer „Treffer“ bleibt
+    if (b.dataset.a === 'hit') return hit();
+    if (b.dataset.a === 'miss') return miss();
+    if (b.dataset.m) return toggle(+b.dataset.m);
+    if (b.dataset.u) return out({ t: 'undo' });
+    if (b.dataset.n != null) { out({ t: 'dart', m: mult, n: +b.dataset.n }); mult = 1; update(); }
+  });
+
+  // Tastatur – voll: d / t = Double / Triple, 0 = daneben
+  //            einfach: Enter oder Leertaste = Treffer, 0 oder M = Miss
+  //            immer: Backspace = zurück
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('input, select') || !$('#setup').hidden || !$('#confirm').hidden) return;
+    if (el.classList.contains('locked')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'backspace') out({ t: 'undo' });
+    else if (k === '0' || (target && k === 'm')) miss();
+    else if (target && (k === 'enter' || k === ' ')) {
+      if (e.target.closest('button')) return;   // sonst zählt ein fokussierter Knopf doppelt
+      e.preventDefault(); hit();
+    }
+    else if (!target && k === 'd') toggle(2);
+    else if (!target && k === 't') toggle(3);
+  });
+
+  update();
+  return {
+    // q = aktuelles Ziel → einfacher Modus; null → volles Tastenfeld
+    setSimple(q) {
+      target = q;
+      el.querySelector('.full').hidden = !!q;
+      el.querySelector('.simple').hidden = !q;
+      if (q) el.querySelector('.hitB span').textContent = q.m === 1 && q.n === 25 ? '25 oder Bull' : lbl(q.m, q.n);
+    },
+    lock(text) {
+      el.classList.toggle('locked', !!text);
+      el.dataset.lock = text || '';
+    }
+  };
+}
+
+
+/* =========================================================
+   Neues Spiel (Setup)
+   ========================================================= */
+
+let setupStep = 'opp'; // 'opp' = Gegner wählen, 'cfg' = Einstellungen
+
+function renderSetup() {
+  const c = CFG, hj = c.mode === 'hj', vsBot = c.opp === 'bot';
+  const close = '';
+
+  // ---- Schritt 1: gegen wen? ----
+  if (setupStep === 'opp') {
+    $('#setupBody').innerHTML = `${close}
+      <div class="brand">Dart</div>
+      <h2>Gegen wen spielst du?</h2>
+      <div class="pick">
+        <button data-opp="human"><b>Gegen Menschen</b><span>Zwei oder mehr Spieler am selben Board</span></button>
+        <button data-opp="bot"><b>Gegen den Bot</b><span>Allein trainieren – leicht, mittel oder Profi</span></button>
+      </div>`;
+    return;
+  }
+
+  // ---- Schritt 2: Einstellungen ----
+  // Bei Hase & Jäger gegen Menschen genau zwei Spieler
+  if (!vsBot && hj) { while (c.humans.length < 2) c.humans.push('Spieler ' + (c.humans.length + 1)); c.humans.length = 2; }
+  if (!vsBot && c.humans.length < 2) c.humans.push('Spieler 2');
+  c.hase = c.hase ? 1 : 0;
+
+  const chips = (items, active, attr) => `<div class="chips">${items.map(([k, t]) =>
+    `<button ${attr}="${k}" class="${String(active) === String(k) ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>`;
+
+  const shown = vsBot ? 1 : c.humans.length;
+  const nameRows = c.humans.slice(0, shown).map((n, i) => `
+    <div class="prow">
+      <i style="background:${pc(i)}"></i>
+      <input class="nm" data-i="${i}" value="${esc(n)}" maxlength="16" placeholder="Name" aria-label="Name Spieler ${i + 1}">
+      ${!vsBot && !hj && c.humans.length > 2 ? `<button class="rm" data-i="${i}" aria-label="Entfernen">×</button>` : ''}
+    </div>`).join('');
+
+  const botRow = vsBot ? `
+    <div class="lab">Bot-Stärke</div>
+    <div class="avg">
+      <div class="avgVal"><b id="avgOut">Ø ${c.botAvg}</b><span id="avgCk">Checkout-Quote ca. ${Math.round(doubleRate(c.botAvg))} %</span></div>
+      <input type="range" id="avgIn" min="25" max="100" step="1" value="${c.botAvg}" aria-label="Average des Bots">
+      ${chips([[35, 'Anfänger · 35'], [50, 'Hobby · 50'], [70, 'Verein · 70'], [95, 'Profi · 95']], c.botAvg, 'data-avg')}
+    </div>` : '';
+
+  const players = playersFromCfg(c);
+  const haseRow = hj ? `
+    <div class="lab">Wer ist der Hase?</div>
+    ${chips(players.map((p, i) => [i, (p.name || 'Spieler ' + (i + 1)) + (i === 0 ? ' · startet D20' : ' · startet D3')]), c.hase, 'data-hase')}` : '';
+
+  $('#setupBody').innerHTML = `${close}
+    <button class="back" data-a="back">← ${vsBot ? 'Gegen den Bot' : 'Gegen Menschen'}</button>
+    <h2>Neues Spiel</h2>
+    <div class="lab">Modus</div>
+    ${chips(MODES, c.mode, 'data-mode')}
+    ${isX01(c.mode) ? chips([['1', 'Double-Out'], ['0', 'Single-Out']], c.DO ? '1' : '0', 'data-do') : ''}
+    ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
+    ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
+    <div class="lab">${vsBot ? 'Dein Name' : 'Spieler'}</div>
+    ${nameRows}
+    ${!vsBot && !hj ? '<button class="add">+ Spieler</button>' : ''}
+    ${botRow}
+    ${haseRow}
+    <button class="go pri">Spiel starten</button>`;
+}
+
+function openSetup() {
+  setupStep = 'opp';
+  renderSetup();
+  $('#setup').hidden = false;
+}
+
+$('#setup').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const c = CFG, d = b.dataset;
+  if (d.opp) { c.opp = d.opp; setupStep = 'cfg'; }
+  else if (d.mode) c.mode = d.mode;
+  else if (d.do) c.DO = d.do === '1';
+  else if (d.avg) c.botAvg = +d.avg;
+  else if (d.hase) c.hase = +d.hase;
+  else if (d.a === 'back') setupStep = 'opp';
+  else if (d.a === 'close') { $('#setup').hidden = true; return; }
+  else if (b.classList.contains('add')) c.humans.push('Spieler ' + (c.humans.length + 1));
+  else if (b.classList.contains('rm')) c.humans.splice(+d.i, 1);
+  else if (b.classList.contains('go')) { store.set('dart-cfg2', c); $('#setup').hidden = true; newGame(c); return; }
+  else return;
+  renderSetup();
+});
+
+// Namen merken, ohne neu zu zeichnen (sonst springt der Cursor)
+$('#setup').addEventListener('input', e => {
+  const t = e.target;
+  if (t.classList.contains('nm')) CFG.humans[+t.dataset.i] = t.value;
+  if (t.id === 'avgIn') {
+    CFG.botAvg = +t.value;
+    $('#avgOut').textContent = 'Ø ' + CFG.botAvg;
+    $('#avgCk').textContent = 'Checkout-Quote ca. ' + Math.round(doubleRate(CFG.botAvg)) + ' %';
+    document.querySelectorAll('[data-avg]').forEach(b => b.classList.toggle('on', +b.dataset.avg === CFG.botAvg));
+  }
+});
+
+$('#now').addEventListener('click', e => {
+  const a = e.target.closest('[data-a]');
+  if (!a) return;
+  if (a.dataset.a === 'rematch') newGame(CFG);
+  else if (a.dataset.a === 'new') quitGame();
+  else if (a.dataset.a === 'undo') undo();
+});
+
+// ---- Spiel abbrechen → zurück zum Startbildschirm ----
+function quitGame() {
+  clearTimeout(botTimer);
+  S = null;
+  HIST = [];
+  store.set('dart-state', null);
+  $('#confirm').hidden = true;
+  $('#mode').textContent = '';
+  $('#now').innerHTML = '';
+  $('#list').innerHTML = '';
+  $('#ov').innerHTML = '';
+  for (const n in TXT) { TXT[n].classList.remove('done', 'cur'); TXT[n].style.fill = ''; }
+  render();
+  openSetup();
+}
+
+$('#quitBtn').onclick = () => { $('#confirm').hidden = false; $('#stayBtn').focus(); };
+$('#stayBtn').onclick = () => { $('#confirm').hidden = true; };
+$('#quitYes').onclick = quitGame;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#confirm').hidden = true; });
+
+
+/* =========================================================
+   Start
+   ========================================================= */
+
+buildBoard();
+const keypad = createKeypad($('#kp'), handle);
+
+if (S && Array.isArray(S.p) && S.win < 0) { render(); scheduleBot(); }
+else { if (S) render(); openSetup(); }
+}
