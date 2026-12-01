@@ -130,7 +130,7 @@ if (S && Array.isArray(S.p)) {
 let HIST = [];                            // für "Zurück"
 const DEFAULT_CFG = {
   mode: '501', DO: true, hase: 0,
-  hjHase: 3, hjJaeger: 6,   // Hase & Jäger: Startdoppel (Standard: Jäger eine Viertelrunde hinter dem Hasen)
+  hjHase: 3,                // Hase & Jäger: Startdoppel des Hasen – der Jäger startet 5 Felder dahinter
   opp: 'bot',               // 'bot' = gegen den Bot, 'human' = gegen Menschen
   humans: ['Tim', 'Spieler 2'],
   botAvg: 50,               // gewünschter 3-Dart-Average des Bots (25–100)
@@ -157,7 +157,9 @@ CFG.legs = Math.max(1, CFG.legs | 0 || 1);
 if (CFG.unit !== 'sets') CFG.unit = 'legs';
 CFG.setLegs = Math.max(1, CFG.setLegs | 0 || 3);
 if (!ORDER.includes(CFG.hjHase)) CFG.hjHase = 3;
-if (!ORDER.includes(CFG.hjJaeger) || CFG.hjJaeger === CFG.hjHase) CFG.hjJaeger = CFG.hjHase === 6 ? 3 : 6;
+// Jäger-Startfeld: immer 5 Felder hinter dem Hasen (gegen den Uhrzeigersinn), z. B. Hase D20 → Jäger D11
+const HJ_GAP = 5;
+const jaegerStart = hase => ORDER[(ORDER.indexOf(hase) - HJ_GAP + 20) % 20];
 
 // Wie viele Legs braucht man zum Sieg?
 const legsToWin = c => c.format === 'bo' ? Math.ceil(c.legs / 2) : c.legs;
@@ -200,7 +202,7 @@ function newGame(cfg) {
     mode: cfg.mode,
     DO: !!cfg.DO,
     hase: cfg.hase ? 1 : 0,
-    hjH: cfg.hjHase, hjJ: cfg.hjJaeger,
+    hjH: cfg.hjHase, hjJ: jaegerStart(cfg.hjHase),
     p: players.map(x => ({
       name: String(x.name || '').trim().slice(0, 16) || 'Spieler',
       bot: x.bot | 0,   // 0 = Mensch, sonst Average des Bots
@@ -1524,17 +1526,14 @@ function renderSetup() {
 
   const players = playersFromCfg(c);
   // Startdoppel: Standard Hase D3, Jäger D6 (eine Viertelrunde dahinter)
-  const dblChips = (attr, cur, other) => `<div class="chips dbls">${ORDER.map(n =>
-    `<button data-${attr}="${n}" class="${cur === n ? 'on' : ''}" ${other === n ? 'disabled' : ''}>D${n}</button>`).join('')}</div>`;
-  const gap = (ORDER.indexOf(c.hjHase) - ORDER.indexOf(c.hjJaeger) + 20) % 20;
+  const dblChips = (attr, cur) => `<div class="chips dbls">${ORDER.map(n =>
+    `<button data-${attr}="${n}" class="${cur === n ? 'on' : ''}">D${n}</button>`).join('')}</div>`;
   const haseRow = hj ? `
     <div class="lab">Wer ist der Hase?</div>
     ${chips(players.map((p, i) => [i, p.name || 'Spieler ' + (i + 1)]), c.hase, 'data-hase')}
     <div class="lab">Hase startet auf</div>
-    ${dblChips('hjh', c.hjHase, c.hjJaeger)}
-    <div class="lab">Jäger startet auf</div>
-    ${dblChips('hjj', c.hjJaeger, c.hjHase)}
-    <p class="note">Die Doppel sind im Uhrzeigersinn sortiert. Der Jäger liegt <b>${gap} ${gap === 1 ? 'Feld' : 'Felder'}</b> hinter dem Hasen${gap === 5 ? ' – eine Viertelrunde' : gap === 10 ? ' – genau gegenüber' : ''}.</p>` : '';
+    ${dblChips('hjh', c.hjHase)}
+    <p class="note">Der Jäger startet automatisch 5 Felder dahinter – auf <b>D${jaegerStart(c.hjHase)}</b>.</p>` : '';
 
   $('#setupBody').innerHTML = `${close}
     <button class="back" data-a="back">← ${vsBot ? 'Gegen den Bot' : 'Gegen Menschen'}</button>
@@ -1779,7 +1778,6 @@ $('#setup').addEventListener('click', e => {
   }
   else if (d.hase) c.hase = +d.hase;
   else if (d.hjh) c.hjHase = +d.hjh;
-  else if (d.hjj) c.hjJaeger = +d.hjj;
   else if (d.unit) c.unit = d.unit;
   else if (d.sl) c.setLegs = Math.min(6, Math.max(1, c.setLegs + +d.sl));
   else if (d.a === 'back') setupStep = 'opp';
