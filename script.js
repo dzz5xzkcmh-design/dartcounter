@@ -1551,7 +1551,7 @@ function renderSetup() {
     ${c.mode === 'rev' ? `<p class="note">Erst das <b>Single</b> eines freien Felds, dann das <b>Doppel</b> – dann gehört dir das Feld. Wer <b>25 oder Bull</b> trifft, kann in derselben Aufnahme mit Single + Doppel ein Feld des Gegners klauen. Wer zuerst <b>${REV_WIN}</b> Felder hat, gewinnt.</p>` : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
     ${isX01(c.mode) ? `<div class="lab">Format</div>
-    ${chips([['legs', 'Legs'], ['sets', 'Sätze · wie bei der WM']], c.unit, 'data-unit')}
+    ${chips([['legs', 'Legs'], ['sets', 'Sätze']], c.unit, 'data-unit')}
     <div class="legs" style="margin-top:8px">
       ${chips([['ft', 'First to'], ['bo', 'Best of']], c.format, 'data-format')}
       <div class="stepper">
