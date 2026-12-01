@@ -7,7 +7,7 @@
 // Reihenfolge der Felder im Uhrzeigersinn, oben beginnend
 const ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
 const COLORS = ['#ff5c47', '#4fb3ff', '#b48cff', '#f2c94c', '#5fd3a8', '#ff8fc7'];
-const MODES = [['501', '501'], ['301', '301'], ['atc', 'Around the Clock'], ['hj', 'Hase & Jäger']];
+const MODES = [['501', '501'], ['301', '301'], ['atc', 'Around the Clock'], ['hj', 'Hase & Jäger'], ['rev', 'Revier']];
 
 const $ = s => document.querySelector(s);
 const pc = i => COLORS[i % COLORS.length];
@@ -223,8 +223,11 @@ function newGame(cfg) {
     tr: start,    // Restpunkte zu Beginn der Aufnahme (für Bust)
     last: null,   // letzte Aufnahme
     win: -1,      // Index des Gewinners
-    msg: null     // Einblender
+    msg: null,    // Einblender
+    own: {},      // Revier: Feld → Index des Besitzers
+    steal: { armed: false, n: null }   // Revier: Klau in dieser Aufnahme (nach Bull)
   };
+  S.p.forEach(q => { q.pend = []; });   // Revier: angefangene Felder (Single getroffen)
   HIST = [];
   lastHistLen = 0;
   commit();
@@ -281,6 +284,8 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
       P.pos++;
       if (P.pos > 20) return legWon(i, P.name + ' gewinnt');
     }
+  } else if (S.mode === 'rev') {
+    if (revDart(d, i, m, n)) return;          // true = Spiel gewonnen
   } else {
     d.t = { m: 2, n: hjTarget(S, i) };
     d.ok = m === 2 && n === d.t.n;
@@ -295,6 +300,46 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
 
   if (S.turn.length >= 3) return endTurn(false);
   commit();
+}
+
+/* ---------- Revier: Felder erobern und klauen ---------- */
+
+const REV_WIN = 11;   // so viele Felder braucht man zum Sieg
+const fieldsOf = i => Object.values(S.own).filter(o => o === i).length;
+
+// Wertet einen Dart im Modus Revier aus. Gibt true zurück, wenn das Spiel damit gewonnen ist.
+function revDart(d, i, m, n) {
+  const P = S.p[i], owner = S.own[n];
+  d.ok = false;
+  if (!n) return false;                                   // daneben
+  if (n === 25) {                                         // 25 oder Bull: Klau für diese Aufnahme
+    S.steal = { armed: true, n: null };
+    d.ok = true;
+    flash('Klau aktiv!\nJetzt Single + Doppel eines gegnerischen Felds');
+  } else if (m !== 2) {                                   // Single (oder Triple)
+    if (owner === undefined) {                            // freies Feld anfangen
+      if (!P.pend.includes(n)) P.pend.push(n);
+      d.ok = true;
+    } else if (owner !== i && S.steal.armed) {            // Klau: Single auf gegnerischem Feld
+      S.steal.n = n;
+      d.ok = true;
+    }
+  } else {                                                // Doppel
+    if (owner === undefined && P.pend.includes(n)) {      // angefangenes Feld sichern
+      S.own[n] = i;
+      S.p.forEach(q => { q.pend = q.pend.filter(x => x !== n); });
+      d.ok = true;
+    } else if (owner !== undefined && owner !== i && S.steal.armed && S.steal.n === n) {
+      S.own[n] = i;                                       // geklaut!
+      S.steal = { armed: false, n: null };
+      d.ok = true;
+      P.st.steals = (P.st.steals || 0) + 1;
+      flash(`${n} geklaut!`);
+    }
+  }
+  if (d.ok) P.st.hits++;
+  if (fieldsOf(i) >= REV_WIN) { legWon(i, P.name + ' hat ' + REV_WIN + ' Felder'); return true; }
+  return false;
 }
 
 // Ein Leg ist gewonnen: Match vorbei – oder nächstes Leg (bzw. nächster Satz)
@@ -366,6 +411,7 @@ function endTurn(bust, fixedSum, darts = S.turn.length) {
   }
   pushVisit(P, sum, bust, darts);
   S.last = { pi: S.cur, d: S.turn, sum, bust };
+  S.steal = { armed: false, n: null };     // Revier: Klau gilt nur in der Aufnahme
   S.turn = [];
   S.cur = (S.cur + 1) % S.p.length;
   S.tr = S.p[S.cur].rem;
@@ -863,6 +909,7 @@ function botAim() {
   const P = S.p[S.cur];
   if (S.mode === 'atc') return { m: 1, n: atcTarget(P) };
   if (S.mode === 'hj') return { m: 2, n: hjTarget(S, S.cur) };
+  if (S.mode === 'rev') return revAim();
 
   const ck = checkout(P.rem, 3 - S.turn.length, S.DO);
   if (ck) return ck[0];
@@ -875,6 +922,19 @@ function botAim() {
     if (s > 0 && s % 3 === 0 && s / 3 <= 20) return { m: 3, n: s / 3 };
   }
   return P.rem - 60 >= 2 ? { m: 3, n: 20 } : { m: 1, n: Math.max(1, Math.min(20, P.rem - 2)) };
+}
+
+// Bot im Revier: erst angefangene Felder sichern, dann freie anfangen, sonst übers Bull klauen
+function revAim() {
+  const i = S.cur, P = S.p[i], own = S.own;
+  if (S.steal.armed && S.steal.n) return { m: 2, n: S.steal.n };
+  const theirs = ORDER.filter(n => own[n] !== undefined && own[n] !== i);
+  if (S.steal.armed && theirs.length) return { m: 1, n: theirs[0] };
+  const mine = P.pend.filter(n => own[n] === undefined);
+  if (mine.length) return { m: 2, n: mine[0] };
+  const free = ORDER.filter(n => own[n] === undefined);
+  if (free.length) return { m: 1, n: free[Math.floor(Math.random() * free.length)] };
+  return { m: 1, n: 25 };
 }
 
 let botTimer = null;
@@ -958,6 +1018,8 @@ function paintBoard(v, isNew) {
 
   // 1. Schon erledigte Felder (Around the Clock / Hase & Jäger) ganz leicht eingefärbt
   if (S.win < 0) v.done.forEach(f => fill(f.m, f.n, f.all, 'done', c));
+  // Revier: eroberte Felder in der Farbe des Besitzers
+  (v.owned || []).forEach(f => fill(1, f.n, true, 'owned', f.c));
 
   // 2. Treffer: aktuelle Aufnahme deutlich, sonst die letzte Aufnahme schwach
   const now = S.turn.length > 0;
@@ -1005,7 +1067,9 @@ function paintBoard(v, isNew) {
     const t = TXT[n];
     t.classList.toggle('done', S.win < 0 && v.done.some(f => f.n === +n));
     t.classList.toggle('cur', S.win < 0 && v.targets.some(f => f.n === +n && f.c === c));
-    t.style.fill = t.classList.contains('cur') ? TARGET_RED : '';
+    const ow = (v.owned || []).find(f => f.n === +n);
+    t.style.fill = t.classList.contains('cur') ? TARGET_RED : ow ? ow.c : '';
+    t.classList.toggle('own', !!ow);
   }
 }
 
@@ -1027,6 +1091,20 @@ function view() {
       const h = finishHint(P.rem, 3 - S.turn.length, S.DO, Infinity);
       o.ck = h.ck; o.hint = h.hint;
     }
+    return o;
+  }
+
+  if (S.mode === 'rev') {
+    // Revier: eigene Felder zählen, angefangene Felder und Klau anzeigen
+    const st = S.steal;
+    o.big = fieldsOf(i);
+    o.owned = Object.entries(S.own).map(([n, k]) => ({ n: +n, c: pc(k) }));
+    o.targets = P.pend.filter(n => S.own[n] === undefined).map(n => ({ m: 2, n, c: pc(i) }));
+    if (st.armed && st.n) o.targets = [{ m: 2, n: st.n, c: pc(i) }];
+    o.hint = st.armed
+      ? (st.n ? `<em>Klau:</em> jetzt das Doppel ${st.n}` : '<em>Klau aktiv:</em> Single + Doppel eines gegnerischen Felds')
+      : o.targets.length ? `<em>Angefangen:</em> ${o.targets.map(t => 'D' + t.n).join(', ')} <em>– Doppel sichert das Feld</em>`
+      : Object.keys(S.own).length < 20 ? '<em>Triff das Single eines freien Felds</em>' : '<em>Alles vergeben – triff 25/Bull zum Klauen</em>';
     return o;
   }
 
@@ -1084,6 +1162,11 @@ function statsOf(q) {
     ['Höchster Checkout', st.bestCo || '–', st.bestCo],
     ['Bestes Leg', st.bestLeg ? st.bestLeg + ' Darts' : '–', st.bestLeg ? -st.bestLeg : -Infinity],
     ['Legs gewonnen', st.legsWon, st.legsWon]
+  ] : S.mode === 'rev' ? [
+    ['Felder', fieldsOf(S.p.indexOf(q)), fieldsOf(S.p.indexOf(q))],
+    ['Geklaut', st.steals || 0, st.steals || 0],
+    ['Erfolgreiche Darts', pctOf(st.hits, q.darts), q.darts ? st.hits / q.darts : 0],
+    ['Darts', q.darts, -q.darts]
   ] : [
     ['Trefferquote', pctOf(st.hits, q.darts), q.darts ? st.hits / q.darts : 0],
     ['Darts', q.darts, -q.darts],
@@ -1138,6 +1221,10 @@ function scoreboardHTML() {
     } else if (S.mode === 'atc') {
       rest = q.pos > 20 ? '✓' : (atcTarget(q) === 25 ? 'Bull' : atcTarget(q));
       meta = Math.min(q.pos, 21) + ' von 21';
+    } else if (S.mode === 'rev') {
+      rest = fieldsOf(k);
+      const pend = (q.pend || []).filter(n => S.own[n] === undefined);
+      meta = `von ${REV_WIN} Feldern` + (pend.length ? ` · angefangen: ${pend.join(', ')}` : '');
     } else {
       rest = lbl(2, hjTarget(S, k));
       meta = k === S.hase ? 'Hase' : 'Jäger';
@@ -1461,6 +1548,7 @@ function renderSetup() {
     ${chips(MODES, c.mode, 'data-mode')}
     ${isX01(c.mode) ? chips([['1', 'Double-Out'], ['0', 'Single-Out']], c.DO ? '1' : '0', 'data-do') : ''}
     ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
+    ${c.mode === 'rev' ? `<p class="note">Erst das <b>Single</b> eines freien Felds, dann das <b>Doppel</b> – dann gehört dir das Feld. Wer <b>25 oder Bull</b> trifft, kann in derselben Aufnahme mit Single + Doppel ein Feld des Gegners klauen. Wer zuerst <b>${REV_WIN}</b> Felder hat, gewinnt.</p>` : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
     ${isX01(c.mode) ? `<div class="lab">Format</div>
     ${chips([['legs', 'Legs'], ['sets', 'Sätze · wie bei der WM']], c.unit, 'data-unit')}
@@ -1547,7 +1635,7 @@ function renderTrainSetup() {
 let wipeArmed = false;
 const CHARTS = {};   // Daten der Verlaufskurven, gezeichnet nach dem Einfügen in die Seite
 const fmtDate = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
-const MODE_NAMES = { '501': '501', '301': '301', atc: 'Around the Clock', hj: 'Hase & Jäger' };
+const MODE_NAMES = { '501': '501', '301': '301', atc: 'Around the Clock', hj: 'Hase & Jäger', rev: 'Revier' };
 
 function renderStats() {
   const games = store.get('dart-stats', []);

@@ -109,7 +109,9 @@
   
   /* Overlay über der Scheibe – Farbe kommt per --c */
   #ov path { fill: none; stroke: none; stroke-linejoin: round; }
-  #ov .done { fill: var(--c); opacity: .12; }                 /* erledigte Felder */
+  #ov .done { fill: var(--c); opacity: .12; }
+  #ov .owned { fill: var(--c); opacity: .3; }                 /* Revier: erobertes Feld */
+  #board text.own { font-weight: 700; }                 /* erledigte Felder */
   #ov .hit { fill: var(--c); opacity: .42; }                  /* Treffer dieser Aufnahme */
   #ov .hit.old { opacity: .16; }                              /* Treffer der letzten Aufnahme */
   #ov .hit.pop { animation: pop .6s ease-out backwards; }     /* kurzes Aufblitzen */
