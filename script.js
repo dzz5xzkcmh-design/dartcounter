@@ -130,6 +130,7 @@ if (S && Array.isArray(S.p)) {
 let HIST = [];                            // für "Zurück"
 const DEFAULT_CFG = {
   mode: '501', DO: true, hase: 0,
+  hjHase: 3, hjJaeger: 6,   // Hase & Jäger: Startdoppel (Standard: Jäger eine Viertelrunde hinter dem Hasen)
   opp: 'bot',               // 'bot' = gegen den Bot, 'human' = gegen Menschen
   humans: ['Tim', 'Spieler 2'],
   botAvg: 50,               // gewünschter 3-Dart-Average des Bots (25–100)
@@ -155,6 +156,8 @@ if (CFG.format !== 'bo') CFG.format = 'ft';
 CFG.legs = Math.max(1, CFG.legs | 0 || 1);
 if (CFG.unit !== 'sets') CFG.unit = 'legs';
 CFG.setLegs = Math.max(1, CFG.setLegs | 0 || 3);
+if (!ORDER.includes(CFG.hjHase)) CFG.hjHase = 3;
+if (!ORDER.includes(CFG.hjJaeger) || CFG.hjJaeger === CFG.hjHase) CFG.hjJaeger = CFG.hjHase === 6 ? 3 : 6;
 
 // Wie viele Legs braucht man zum Sieg?
 const legsToWin = c => c.format === 'bo' ? Math.ceil(c.legs / 2) : c.legs;
@@ -177,20 +180,27 @@ function playersFromCfg(c) {
 const atcTarget = P => P.pos < 20 ? P.pos + 1 : 25;
 
 // Hase & Jäger: Spieler 1 startet auf D20, Spieler 2 auf D3 (10 Felder weiter)
+// Startfeld (Index im Uhrzeigersinn) für Spieler i: Hase oder Jäger
+const hjStart = (s, i) => ORDER.indexOf(i === s.hase ? (s.hjH || 3) : (s.hjJ || 6));
+// So viele Felder liegt der Jäger am Start hinter dem Hasen
+const hjGap = s => (ORDER.indexOf(s.hjH || 3) - ORDER.indexOf(s.hjJ || 6) + 20) % 20;
 const hjTarget = (s, i) => {
   const P = s.p[i];
   if (i === s.hase && P.pos >= 20) return 25;      // Hase hat die Runde geschafft → Bull
-  return ORDER[((i ? 10 : 0) + P.pos) % 20];
+  return ORDER[(hjStart(s, i) + P.pos) % 20];
 };
 
 function newGame(cfg) {
   if (cfg.opp === 'train') return newTraining(cfg);
+  // Around the Clock und Hase & Jäger: immer genau eine Runde – danach „Noch eine Runde?“
+  if (!isX01(cfg.mode)) cfg = { ...cfg, unit: 'legs', format: 'ft', legs: 1 };
   const start = startScore(cfg.mode);
   const players = playersFromCfg(cfg);
   S = {
     mode: cfg.mode,
     DO: !!cfg.DO,
     hase: cfg.hase ? 1 : 0,
+    hjH: cfg.hjHase, hjJ: cfg.hjJaeger,
     p: players.map(x => ({
       name: String(x.name || '').trim().slice(0, 16) || 'Spieler',
       bot: x.bot | 0,   // 0 = Mensch, sonst Average des Bots
@@ -279,7 +289,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
       P.pos++;
       const h = S.p[S.hase].pos, j = S.p[1 - S.hase].pos;
       if (i === S.hase && h > 20) return legWon(i, 'Hase entkommt!');
-      if (i !== S.hase && j - 10 > h) return legWon(i, 'Jäger hat den Hasen!');
+      if (i !== S.hase && j - hjGap(S) > h) return legWon(i, 'Jäger hat den Hasen!');
     }
   }
 
@@ -1032,7 +1042,7 @@ function view() {
     o.targets = [{ n: t, all: true, c: pc(i) }];
     o.quick = { m: 1, n: t };
   } else {
-    const start = i ? 10 : 0;
+    const start = hjStart(S, i);
     seq = Array.from({ length: 20 }, (_, k) => ({ m: 2, n: ORDER[(start + k) % 20] }));
     if (i === S.hase) { seq.push({ m: 2, n: 25 }); at = P.pos; }
     else at = P.pos % 20;                       // Jäger läuft notfalls mehrere Runden
@@ -1040,7 +1050,7 @@ function view() {
     o.big = lbl(2, t);
     S.p.forEach((_, k) => o.targets.push({ m: 2, n: hjTarget(S, k), c: pc(k) }));
     const h = S.p[S.hase].pos, j = S.p[1 - S.hase].pos;
-    o.hint = `<em>Hase:</em> noch ${Math.max(0, 21 - h)} bis zur Flucht · <em>Jäger:</em> ${Math.max(0, h + 11 - j)} zum Überholen`;
+    o.hint = `<em>Hase:</em> noch ${Math.max(0, 21 - h)} bis zur Flucht · <em>Jäger:</em> ${Math.max(0, h + hjGap(S) + 1 - j)} zum Überholen`;
     o.quick = { m: 2, n: t };
   }
 
@@ -1182,7 +1192,7 @@ function render() {
     ? `<div class="who"><i style="background:${pc(S.win)}"></i>Spiel vorbei</div>
        <div class="big win">${esc(W.name)} gewinnt${isMatch(S) ? ' ' + legScore(S) : ''}</div>
        ${matchStatsHTML()}
-       <div class="acts"><button class="pri" data-a="rematch">Revanche</button><button data-a="toStart">Zum Start</button></div>`
+       <div class="acts"><button class="pri" data-a="rematch">${isX01(S.mode) ? 'Revanche' : 'Noch eine Runde'}</button><button data-a="toStart">Zum Start</button></div>`
     : S.train
     ? `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}<span class="tag">Training</span></div>
        <div class="big">${esc(v.big)}</div>
@@ -1431,9 +1441,18 @@ function renderSetup() {
     </div>` : '';
 
   const players = playersFromCfg(c);
+  // Startdoppel: Standard Hase D3, Jäger D6 (eine Viertelrunde dahinter)
+  const dblChips = (attr, cur, other) => `<div class="chips dbls">${ORDER.map(n =>
+    `<button data-${attr}="${n}" class="${cur === n ? 'on' : ''}" ${other === n ? 'disabled' : ''}>D${n}</button>`).join('')}</div>`;
+  const gap = (ORDER.indexOf(c.hjHase) - ORDER.indexOf(c.hjJaeger) + 20) % 20;
   const haseRow = hj ? `
     <div class="lab">Wer ist der Hase?</div>
-    ${chips(players.map((p, i) => [i, (p.name || 'Spieler ' + (i + 1)) + (i === 0 ? ' · startet D20' : ' · startet D3')]), c.hase, 'data-hase')}` : '';
+    ${chips(players.map((p, i) => [i, p.name || 'Spieler ' + (i + 1)]), c.hase, 'data-hase')}
+    <div class="lab">Hase startet auf</div>
+    ${dblChips('hjh', c.hjHase, c.hjJaeger)}
+    <div class="lab">Jäger startet auf</div>
+    ${dblChips('hjj', c.hjJaeger, c.hjHase)}
+    <p class="note">Die Doppel sind im Uhrzeigersinn sortiert. Der Jäger liegt <b>${gap} ${gap === 1 ? 'Feld' : 'Felder'}</b> hinter dem Hasen${gap === 5 ? ' – eine Viertelrunde' : gap === 10 ? ' – genau gegenüber' : ''}.</p>` : '';
 
   $('#setupBody').innerHTML = `${close}
     <button class="back" data-a="back">← ${vsBot ? 'Gegen den Bot' : 'Gegen Menschen'}</button>
@@ -1443,7 +1462,7 @@ function renderSetup() {
     ${isX01(c.mode) ? chips([['1', 'Double-Out'], ['0', 'Single-Out']], c.DO ? '1' : '0', 'data-do') : ''}
     ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
-    <div class="lab">Format</div>
+    ${isX01(c.mode) ? `<div class="lab">Format</div>
     ${chips([['legs', 'Legs'], ['sets', 'Sätze · wie bei der WM']], c.unit, 'data-unit')}
     <div class="legs" style="margin-top:8px">
       ${chips([['ft', 'First to'], ['bo', 'Best of']], c.format, 'data-format')}
@@ -1466,7 +1485,7 @@ function renderSetup() {
     </div>` : ''}
     <p class="note">${c.unit === 'sets'
       ? `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Satz' : 'Sätze'} gewinnt, holt das Match – jeder Satz geht an den, der zuerst ${c.setLegs} ${c.setLegs === 1 ? 'Leg' : 'Legs'} gewinnt.${c.setLegs === 3 ? ' So wird bei der WM gespielt.' : ''}`
-      : c.legs === 1 && c.format === 'ft' ? 'Ein einzelnes Leg entscheidet.' : `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Leg' : 'Legs'} gewinnt, holt das Match.`}</p>
+      : c.legs === 1 && c.format === 'ft' ? 'Ein einzelnes Leg entscheidet.' : `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Leg' : 'Legs'} gewinnt, holt das Match.`}</p>` : ''}
     <div class="lab">${vsBot ? 'Dein Name' : 'Spieler'}</div>
     ${nameRows}
     ${!vsBot && !hj ? '<button class="add">+ Spieler</button>' : ''}
@@ -1676,6 +1695,8 @@ $('#setup').addEventListener('click', e => {
     c.legs = Math.min(c.format === 'bo' ? 21 : 11, Math.max(1, c.legs + step * +d.step));
   }
   else if (d.hase) c.hase = +d.hase;
+  else if (d.hjh) c.hjHase = +d.hjh;
+  else if (d.hjj) c.hjJaeger = +d.hjj;
   else if (d.unit) c.unit = d.unit;
   else if (d.sl) c.setLegs = Math.min(6, Math.max(1, c.setLegs + +d.sl));
   else if (d.a === 'back') setupStep = 'opp';
