@@ -315,26 +315,23 @@ function revDart(d, i, m, n) {
   if (n === 25) {                                         // 25 oder Bull: Klau für diese Aufnahme
     S.steal = { armed: true, n: null };
     d.ok = true;
-    flash('Klau aktiv!\nJetzt Single + Doppel eines gegnerischen Felds');
+    flash('Klau aktiv!\nJetzt das Single eines gegnerischen Felds');
   } else if (m !== 2) {                                   // Single (oder Triple)
     if (owner === undefined) {                            // freies Feld anfangen
       if (!P.pend.includes(n)) P.pend.push(n);
       d.ok = true;
-    } else if (owner !== i && S.steal.armed) {            // Klau: Single auf gegnerischem Feld
-      S.steal.n = n;
+    } else if (owner !== i && S.steal.armed) {            // Klau: Single auf gegnerischem Feld → sofort deins
+      S.own[n] = i;
+      S.steal = { armed: false, n: null };
+      P.st.steals = (P.st.steals || 0) + 1;
       d.ok = true;
+      flash(`${n} geklaut!`);
     }
   } else {                                                // Doppel
     if (owner === undefined && P.pend.includes(n)) {      // angefangenes Feld sichern
       S.own[n] = i;
       S.p.forEach(q => { q.pend = q.pend.filter(x => x !== n); });
       d.ok = true;
-    } else if (owner !== undefined && owner !== i && S.steal.armed && S.steal.n === n) {
-      S.own[n] = i;                                       // geklaut!
-      S.steal = { armed: false, n: null };
-      d.ok = true;
-      P.st.steals = (P.st.steals || 0) + 1;
-      flash(`${n} geklaut!`);
     }
   }
   if (d.ok) P.st.hits++;
@@ -927,7 +924,6 @@ function botAim() {
 // Bot im Revier: erst angefangene Felder sichern, dann freie anfangen, sonst übers Bull klauen
 function revAim() {
   const i = S.cur, P = S.p[i], own = S.own;
-  if (S.steal.armed && S.steal.n) return { m: 2, n: S.steal.n };
   const theirs = ORDER.filter(n => own[n] !== undefined && own[n] !== i);
   if (S.steal.armed && theirs.length) return { m: 1, n: theirs[0] };
   const mine = P.pend.filter(n => own[n] === undefined);
@@ -1100,9 +1096,8 @@ function view() {
     o.big = fieldsOf(i);
     o.owned = Object.entries(S.own).map(([n, k]) => ({ n: +n, c: pc(k) }));
     o.targets = P.pend.filter(n => S.own[n] === undefined).map(n => ({ m: 2, n, c: pc(i) }));
-    if (st.armed && st.n) o.targets = [{ m: 2, n: st.n, c: pc(i) }];
     o.hint = st.armed
-      ? (st.n ? `<em>Klau:</em> jetzt das Doppel ${st.n}` : '<em>Klau aktiv:</em> Single + Doppel eines gegnerischen Felds')
+      ? '<em>Klau aktiv:</em> triff das Single eines gegnerischen Felds'
       : o.targets.length ? `<em>Angefangen:</em> ${o.targets.map(t => 'D' + t.n).join(', ')} <em>– Doppel sichert das Feld</em>`
       : Object.keys(S.own).length < 20 ? '<em>Triff das Single eines freien Felds</em>' : '<em>Alles vergeben – triff 25/Bull zum Klauen</em>';
     return o;
@@ -1548,10 +1543,10 @@ function renderSetup() {
     ${chips(MODES, c.mode, 'data-mode')}
     ${isX01(c.mode) ? chips([['1', 'Double-Out'], ['0', 'Single-Out']], c.DO ? '1' : '0', 'data-do') : ''}
     ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
-    ${c.mode === 'rev' ? `<p class="note">Erst das <b>Single</b> eines freien Felds, dann das <b>Doppel</b> – dann gehört dir das Feld. Wer <b>25 oder Bull</b> trifft, kann in derselben Aufnahme mit Single + Doppel ein Feld des Gegners klauen. Wer zuerst <b>${REV_WIN}</b> Felder hat, gewinnt.</p>` : ''}
+    ${c.mode === 'rev' ? `<p class="note">Erst das <b>Single</b> eines freien Felds, dann das <b>Doppel</b> – dann gehört dir das Feld. Wer <b>25 oder Bull</b> trifft, klaut in derselben Aufnahme mit dem <b>Single</b> eines gegnerischen Felds dieses Feld. Wer zuerst <b>${REV_WIN}</b> Felder hat, gewinnt.</p>` : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
     ${isX01(c.mode) ? `<div class="lab">Format</div>
-    ${chips([['legs', 'Legs'], ['sets', 'Sätze']], c.unit, 'data-unit')}
+    ${chips([['legs', 'Legs'], ['sets', 'Sätze · wie bei der WM']], c.unit, 'data-unit')}
     <div class="legs" style="margin-top:8px">
       ${chips([['ft', 'First to'], ['bo', 'Best of']], c.format, 'data-format')}
       <div class="stepper">
