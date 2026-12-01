@@ -197,7 +197,7 @@ function newGame(cfg) {
   // Around the Clock und Hase & Jäger: immer genau eine Runde – danach „Noch eine Runde?“
   if (!isX01(cfg.mode)) cfg = { ...cfg, unit: 'legs', format: 'ft', legs: 1 };
   const start = startScore(cfg.mode);
-  const players = playersFromCfg(cfg);
+  const players = cfg.players || playersFromCfg(cfg);   // Turnier gibt die Spieler direkt vor
   S = {
     mode: cfg.mode,
     DO: !!cfg.DO,
@@ -230,6 +230,7 @@ function newGame(cfg) {
     steal: { armed: false, n: null }   // Revier: Klau in dieser Aufnahme (nach Bull)
   };
   S.p.forEach(q => { q.pend = []; });   // Revier: angefangene Felder (Single getroffen)
+  S.tour = cfg.tourRef || null;          // Turnierspiel? (Verweis auf das Spiel im Turnier)
   HIST = [];
   lastHistLen = 0;
   commit();
@@ -1276,7 +1277,8 @@ function render() {
     ? `<div class="who"><i style="background:${pc(S.win)}"></i>Spiel vorbei</div>
        <div class="big win">${esc(W.name)} gewinnt${isMatch(S) ? ' ' + legScore(S) : ''}</div>
        ${matchStatsHTML()}
-       <div class="acts"><button class="pri" data-a="rematch">${isX01(S.mode) ? 'Revanche' : 'Noch eine Runde'}</button><button data-a="toStart">Zum Start</button></div>`
+       <div class="acts">${S.tour ? '<button class="pri" data-a="tourNext">Weiter im Turnier</button>'
+         : `<button class="pri" data-a="rematch">${isX01(S.mode) ? 'Revanche' : 'Noch eine Runde'}</button><button data-a="toStart">Zum Start</button>`}</div>`
     : S.train
     ? `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}<span class="tag">Training</span></div>
        <div class="big">${esc(v.big)}</div>
@@ -1488,6 +1490,7 @@ function renderSetup() {
         <button data-opp="human"><b>Gegen Menschen</b><span>Zwei oder mehr Spieler am selben Board</span></button>
         <button data-opp="bot"><b>Gegen den Bot</b><span>Allein spielen mit einstellbarem Average</span></button>
         <button data-opp="train"><b>Training</b><span>Checkouts und Doppel üben – mit Bestwerten</span></button>
+        <button data-t="open"><b>Turnier</b><span>${tourActive() ? 'Laufendes Turnier fortsetzen' : 'K.o.-Turnier oder Liga – gegen Freunde und Bots'}</span></button>
       </div>
       <button class="statsBtn" data-a="stats">Deine Statistiken <span>→</span></button>`;
     return;
@@ -1495,6 +1498,9 @@ function renderSetup() {
 
   // ---- Statistik-Seite ----
   if (setupStep === 'stats') return renderStats();
+  if (setupStep === 'tour') return renderTour();
+  if (setupStep === 'draw') return renderDraw();
+  if (setupStep === 'tourcfg') return renderTourSetup();
 
   // ---- Schritt 2a: Training ----
   if (c.opp === 'train') return renderTrainSetup();
@@ -1623,6 +1629,408 @@ function renderTrainSetup() {
 }
 
 /* =========================================================
+   Turnier: K.o.-System oder Liga – nur 501 Double-Out
+   ========================================================= */
+
+const TOUR_DEFAULT = {
+  type: 'ko',            // 'ko' = K.o.-Turnier, 'liga' = jeder gegen jeden
+  unit: 'legs',          // 'legs' oder 'sets'
+  n: 2,                  // First to n (in der 1. Runde bzw. immer)
+  rise: true,            // K.o.: jede Runde eins mehr
+  lo: 40, hi: 70,        // Stärke neuer Bots (zufällig in diesem Bereich)
+  players: null          // [{ name, bot }]
+};
+// Namen für Bots (höchstens 16 Zeichen)
+const BOT_NAMES = ['Lukas Becker', 'Anna Schmidt', 'Jonas Weber', 'Lea Fischer', 'Max Wagner', 'Sophie Hofmann',
+  'Felix Koch', 'Marie Richter', 'Paul Klein', 'Laura Wolf', 'Tom Schröder', 'Julia Neumann', 'Ben Schwarz',
+  'Emma Braun', 'Leon Zimmermann', 'Mia Krüger', 'Finn Hartmann', 'Lina Lange', 'Noah Werner', 'Hannah Schulz',
+  'Elias Meyer', 'Clara Vogel', 'Moritz Keller', 'Nina Frank', 'David Berger', 'Sarah Roth', 'Jan Busch'];
+// Ein Name, der im Feld noch nicht vorkommt
+const botName = players => {
+  const used = new Set(players.map(p => p.name));
+  const free = BOT_NAMES.filter(n => !used.has(n));
+  return free.length ? free[Math.floor(Math.random() * free.length)] : 'Bot ' + (players.length + 1);
+};
+
+const tourCfg = () => {
+  const t = { ...TOUR_DEFAULT, ...(CFG.tour || {}) };
+  if (!Array.isArray(t.players) || !t.players.length) {
+    t.players = [{ name: String(CFG.humans[0] || 'Tim'), bot: 0 }];
+    for (let k = 1; k < 8; k++) t.players.push({ name: botName(t.players), bot: randAvg(t) });
+  }
+  // alte Einstellungen: „Bot 3“ bekommt einen richtigen Namen
+  t.players.forEach(p => { if (p.bot && /^Bot \d+$/.test(p.name)) p.name = botName(t.players); });
+  return (CFG.tour = t);
+};
+const randAvg = t => Math.round((t.lo + Math.random() * (t.hi - t.lo)) / 5) * 5;
+const tourActive = () => { const T = store.get('dart-tour', null); return T && !T.champ ? T : null; };
+const shuffle = a => { a = [...a]; for (let k = a.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [a[k], a[j]] = [a[j], a[k]]; } return a; };
+
+// Runden-Namen im K.o.-System (von hinten gezählt)
+const roundName = (r, total) => {
+  const left = total - r;
+  return left === 1 ? 'Finale' : left === 2 ? 'Halbfinale' : left === 3 ? 'Viertelfinale' : left === 4 ? 'Achtelfinale' : `${r + 1}. Runde`;
+};
+
+// Turnier anlegen: Auslosung, Freilose, Spielplan
+function tourCreate(cfg) {
+  const players = shuffle(cfg.players).map((p, k) => ({ ...p, id: k }));
+  const T = { type: cfg.type, unit: cfg.unit, n: cfg.n, rise: cfg.type === 'ko' && cfg.rise, players, champ: null };
+  if (T.type === 'ko') {
+    // Feldgröße: nächste Zweierpotenz, fehlende Plätze sind Freilose (gleichmäßig verteilt)
+    let size = 2; while (size < players.length) size *= 2;
+    const byes = size - players.length;
+    const slots = [];
+    players.forEach((p, k) => { slots.push(p.id); if (k < byes) slots.push(null); });
+    T.rounds = [[]];
+    for (let k = 0; k < size; k += 2) T.rounds[0].push({ a: slots[k], b: slots[k + 1], w: null, sa: 0, sb: 0 });
+    T.total = Math.log2(size);
+  } else {
+    // Liga: Rundenturnier (Kreis-Methode), jeder spielt einmal gegen jeden
+    const ids = players.map(p => p.id);
+    if (ids.length % 2) ids.push(null);
+    const m = ids.length, fx = [];
+    for (let day = 0; day < m - 1; day++) {
+      for (let k = 0; k < m / 2; k++) {
+        const a = ids[k], b = ids[m - 1 - k];
+        if (a !== null && b !== null) fx.push({ a: day % 2 ? b : a, b: day % 2 ? a : b, w: null, sa: 0, sb: 0, day: day + 1 });
+      }
+      ids.splice(1, 0, ids.pop());   // alle außer dem ersten rotieren
+    }
+    T.fixtures = fx;
+  }
+  tourAdvance(T);
+  store.set('dart-tour', T);
+}
+
+// Format eines Spiels: First to n (+ Runde, wenn steigend)
+const tourLegs = (T, r) => T.n + (T.rise ? r : 0);
+const fmtText = (T, r) => { const n = tourLegs(T, r); return `First to ${n} ${T.unit === 'sets' ? (n === 1 ? 'Satz' : 'Sätze') : (n === 1 ? 'Leg' : 'Legs')}`; };
+
+// Nächstes offenes Spiel suchen: { m, r } oder null
+function tourNext(T) {
+  if (T.type === 'ko') {
+    for (let r = 0; r < T.rounds.length; r++) {
+      const m = T.rounds[r].find(x => x.w === null && x.a !== undefined && x.b !== undefined);
+      if (m) return { m, r };
+    }
+    return null;
+  }
+  const m = T.fixtures.find(x => x.w === null);
+  return m ? { m, r: 0 } : null;
+}
+
+// Freilose und Bot-gegen-Bot-Spiele automatisch erledigen, nächste Runde anlegen
+function tourAdvance(T) {
+  for (let guard = 0; guard < 500; guard++) {
+    if (T.type === 'ko') {
+      const r = T.rounds.length - 1, round = T.rounds[r];
+      // Freilos: der andere kommt kampflos weiter
+      round.forEach(x => { if (x.w === null && (x.a === null || x.b === null)) { x.w = x.a === null ? x.b : x.a; x.bye = true; } });
+      if (round.every(x => x.w !== null)) {
+        if (round.length === 1) { T.champ = round[0].w; return; }
+        const next = [];
+        for (let k = 0; k < round.length; k += 2) next.push({ a: round[k].w, b: round[k + 1].w, w: null, sa: 0, sb: 0 });
+        T.rounds.push(next);
+        continue;
+      }
+    }
+    const nx = tourNext(T);
+    if (!nx) {
+      if (T.type === 'liga') T.champ = tourTable(T)[0].id;
+      return;
+    }
+    const A = T.players[nx.m.a], B = T.players[nx.m.b];
+    if (A.bot && B.bot) { simMatch(T, nx.m, nx.r); continue; }   // Bot gegen Bot: simulieren
+    return;                                                       // ein Mensch spielt mit → selbst spielen
+  }
+}
+
+// Bot gegen Bot simulieren – mit derselben Wurf-Logik wie im echten Spiel
+function simMatch(T, m, r) {
+  const keep = S;
+  const need = tourLegs(T, r), sets = T.unit === 'sets', setLegs = 3;
+  const pl = [T.players[m.a], T.players[m.b]];
+  const won = [0, 0], legsInSet = [0, 0];
+  let leg = 0, set = 1, legInSet = 1;
+  const st = pl.map(() => ({ pts: 0, darts: 0 }));
+  while (won[0] < need && won[1] < need) {
+    const starter = sets ? (set - 1 + legInSet - 1) % 2 : leg % 2;
+    S = { mode: '501', DO: true, cur: starter, turn: [],
+      p: pl.map(p => ({ rem: 501, bot: p.bot, form: botForm(p.bot), ld: 0 })) };
+    let winner = -1;
+    while (winner < 0) {
+      const P = S.p[S.cur], tr = P.rem;
+      S.turn = [];
+      for (let k = 0; k < 3; k++) {
+        const a = botAim(), [x, y] = aimPoint(a.m, a.n), sd = botSpread(P, a.m === 2 || a.n === 25);
+        const [mm, nn] = fieldAt(x + gauss() * sd, y + gauss() * sd);
+        P.ld++; S.turn.push({ m: mm, n: nn });
+        const rest = P.rem - (nn ? mm * nn : 0);
+        if (rest < 0 || rest === 1 || (rest === 0 && mm !== 2)) { P.rem = tr; break; }
+        P.rem = rest;
+        if (rest === 0) { winner = S.cur; break; }
+      }
+      if (winner < 0) S.cur = 1 - S.cur;
+    }
+    S.p.forEach((q, k) => { st[k].pts += 501 - q.rem; st[k].darts += q.ld; });
+    leg++;
+    if (sets) {
+      legsInSet[winner]++;
+      if (legsInSet[winner] >= setLegs) { won[winner]++; legsInSet[0] = legsInSet[1] = 0; set++; legInSet = 1; }
+      else legInSet++;
+    } else won[winner]++;
+  }
+  S = keep;
+  tourSetResult(T, m, won[0], won[1], st.map(x => x.darts ? x.pts / x.darts * 3 : 0), true);
+}
+
+function tourSetResult(T, m, sa, sb, avgs, sim) {
+  m.sa = sa; m.sb = sb; m.w = sa > sb ? m.a : m.b; m.sim = !!sim;
+  m.avgA = Math.round(avgs[0] * 10) / 10; m.avgB = Math.round(avgs[1] * 10) / 10;
+}
+
+// Ergebnis eines gespielten Turnierspiels eintragen
+function tourRecord(G) {
+  const T = store.get('dart-tour', null);
+  if (!T || !G || G.win < 0) return;
+  const ref = G.tour;
+  const m = T.type === 'ko' ? T.rounds[ref.r][ref.i] : T.fixtures[ref.i];
+  if (!m || m.w !== null) return;
+  const u = q => G.unit === 'sets' ? q.sets : q.legs;
+  const avg = q => q.darts ? q.scored / q.darts * 3 : 0;
+  tourSetResult(T, m, u(G.p[0]), u(G.p[1]), [avg(G.p[0]), avg(G.p[1])], false);
+  tourAdvance(T);
+  store.set('dart-tour', T);
+}
+
+// Liga-Tabelle: 2 Punkte pro Sieg, dann Leg- bzw. Satzdifferenz
+function tourTable(T) {
+  const rows = T.players.map(p => ({ id: p.id, sp: 0, s: 0, n: 0, plus: 0, minus: 0, pts: 0, avgSum: 0 }));
+  T.fixtures.filter(f => f.w !== null).forEach(f => {
+    const A = rows[f.a], B = rows[f.b];
+    A.sp++; B.sp++;
+    A.plus += f.sa; A.minus += f.sb; B.plus += f.sb; B.minus += f.sa;
+    A.avgSum += f.avgA; B.avgSum += f.avgB;
+    if (f.w === f.a) { A.s++; B.n++; A.pts += 2; } else { B.s++; A.n++; B.pts += 2; }
+  });
+  return rows.sort((x, y) => y.pts - x.pts || (y.plus - y.minus) - (x.plus - x.minus) || y.plus - x.plus);
+}
+
+// Ein Turnierspiel mit Menschen starten
+function tourPlay() {
+  const T = tourActive();
+  const nx = T && tourNext(T);
+  if (!nx) return;
+  const i = T.type === 'ko' ? T.rounds[nx.r].indexOf(nx.m) : T.fixtures.indexOf(nx.m);
+  const pa = T.players[nx.m.a], pb = T.players[nx.m.b];
+  $('#setup').hidden = true;
+  newGame({
+    ...CFG, opp: 'tour', mode: '501', DO: true,
+    unit: T.unit, format: 'ft', legs: tourLegs(T, nx.r), setLegs: 3,
+    players: [{ name: pa.name, bot: pa.bot }, { name: pb.name, bot: pb.bot }],
+    tourRef: { r: nx.r, i }
+  });
+}
+
+// ---- Turnier einrichten ----
+function renderTourSetup() {
+  const t = tourCfg();
+  const chips = (items, active, attr) => `<div class="chips">${items.map(([k, x]) =>
+    `<button data-t="${attr}" data-v="${k}" class="${String(active) === String(k) ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>`;
+  const rounds = (() => { let s = 2; while (s < t.players.length) s *= 2; return Math.log2(s); })();
+  const riseText = t.type === 'ko' && t.rise
+    ? Array.from({ length: rounds }, (_, r) => `${roundName(r, rounds)} ${t.n + r}`).join(' · ')
+    : '';
+  const rows = t.players.map((p, k) => `
+    <div class="prow tp">
+      <i style="background:${p.bot ? 'var(--faint)' : 'var(--acc)'}"></i>
+      ${p.bot ? `<input class="tnm" data-k="${k}" value="${esc(p.name)}" maxlength="16" placeholder="Name" aria-label="Name des Bots">
+        <div class="stepper"><button data-t="bavg" data-k="${k}" data-v="-5" aria-label="Schwächer">−</button><b>Ø ${p.bot}</b><button data-t="bavg" data-k="${k}" data-v="5" aria-label="Stärker">+</button></div>`
+        : `<input class="tnm" data-k="${k}" value="${esc(p.name)}" maxlength="16" placeholder="Name" aria-label="Name"><span></span>`}
+      ${t.players.length > 2 ? `<button class="rm" data-t="rm" data-k="${k}" aria-label="Entfernen">×</button>` : '<span></span>'}
+    </div>`).join('');
+  $('#setupBody').innerHTML = `
+    <button class="back" data-t="back">← Zurück</button>
+    <h2>Turnier</h2>
+    <div class="lab">Art</div>
+    ${chips([['ko', 'K.o.-Turnier'], ['liga', 'Liga · jeder gegen jeden']], t.type, 'type')}
+    <div class="lab">Spielformat · 501 Double-Out</div>
+    ${chips([['legs', 'Legs'], ['sets', 'Sätze']], t.unit, 'unit')}
+    <div class="legs" style="margin-top:8px">
+      <span class="unit">First to</span>
+      <div class="stepper"><button data-t="n" data-v="-1" ${t.n <= 1 ? 'disabled' : ''} aria-label="Weniger">−</button><b>${t.n}</b><button data-t="n" data-v="1" ${t.n >= 9 ? 'disabled' : ''} aria-label="Mehr">+</button></div>
+      <span class="unit">${t.unit === 'sets' ? 'Sätze (je Satz first to 3 Legs)' : 'Legs'}</span>
+    </div>
+    ${t.type === 'ko' ? `<div style="margin-top:8px">${chips([['0', 'Gleichbleibend'], ['1', 'Steigend · jede Runde +1']], t.rise ? '1' : '0', 'rise')}</div>
+      ${riseText ? `<p class="note">${riseText}</p>` : ''}` : ''}
+    <div class="lab">Teilnehmer · ${t.players.length}</div>
+    ${rows}
+    <div class="legs">
+      <button class="add" data-t="addHuman">+ Spieler</button>
+      <button class="add" data-t="addBot">+ Bot</button>
+      <span class="unit">neue Bots zufällig zwischen</span>
+      <div class="stepper"><button data-t="lo" data-v="-5" aria-label="Untergrenze kleiner">−</button><b>${t.lo}</b><button data-t="lo" data-v="5" aria-label="Untergrenze größer">+</button></div>
+      <span class="unit">und</span>
+      <div class="stepper"><button data-t="hi" data-v="-5" aria-label="Obergrenze kleiner">−</button><b>${t.hi}</b><button data-t="hi" data-v="5" aria-label="Obergrenze größer">+</button></div>
+    </div>
+    <p class="note">${t.type === 'ko' && (t.players.length & (t.players.length - 1)) ? 'Bei dieser Anzahl bekommen einige Teilnehmer in der ersten Runde ein Freilos.' : t.type === 'liga' ? `${t.players.length * (t.players.length - 1) / 2} Spiele insgesamt.` : ''} Spiele Bot gegen Bot werden automatisch simuliert.</p>
+    <button class="go pri" data-t="start" ${t.players.length < 2 || !t.players.some(p => !p.bot) ? 'disabled' : ''}>Auslosen & Turnier starten</button>`;
+}
+
+// ---- Turnierübersicht: Baum bzw. Tabelle ----
+function renderTour() {
+  const T = store.get('dart-tour', null);
+  if (!T) { setupStep = 'tourcfg'; return renderTourSetup(); }
+  const P = id => T.players[id];
+  const nameOf = id => id === null ? '<span class="bye">Freilos</span>' : id === undefined ? '–' : esc(P(id).name) + (P(id).bot ? `<small> Ø ${P(id).bot}</small>` : '');
+  const nx = T.champ === null ? tourNext(T) : null;
+  const next = nx ? `
+    <div class="nextm">
+      <div><span class="lab">${T.type === 'ko' ? roundName(nx.r, T.total) : 'Spieltag ' + nx.m.day} · ${fmtText(T, nx.r)}</span>
+      <b>${esc(P(nx.m.a).name)} <span>gegen</span> ${esc(P(nx.m.b).name)}</b></div>
+      <button class="pri" data-t="play">Spielen</button>
+    </div>` : '';
+  const champ = T.champ !== null ? `<div class="champ"><span class="lab">${T.type === 'ko' ? 'Turniersieger' : 'Meister'}</span><b>${esc(P(T.champ).name)}</b></div>` : '';
+
+  let body = '';
+  if (T.type === 'ko') {
+    // Baum: eine Spalte pro Runde, noch nicht ausgeloste Runden als leere Plätze
+    const cols = [];
+    for (let r = 0; r < T.total; r++) {
+      const round = T.rounds[r] || Array.from({ length: T.rounds[0].length >> r }, () => ({}));
+      cols.push(`<div class="kocol"><div class="lab">${roundName(r, T.total)} · ${fmtText(T, r)}</div>${round.map(m => {
+        const cur = nx && nx.m === m;
+        const side = (id, sc) => `<div class="side${m.w !== null && m.w !== undefined && m.w === id ? ' win' : ''}"><span>${nameOf(id)}</span><em>${m.w !== null && m.w !== undefined && !m.bye ? sc : ''}</em></div>`;
+        return `<div class="kom${cur ? ' cur' : ''}">${side(m.a, m.sa)}${side(m.b, m.sb)}${m.sim ? '<span class="simtag">simuliert</span>' : ''}</div>`;
+      }).join('')}</div>`);
+    }
+    body = `<div class="scroll"><div class="kotree" style="--r:${T.total}">${cols.join('')}</div></div>`;
+  } else {
+    const rows = tourTable(T).map((x, k) => `<tr class="${P(x.id).bot ? '' : 'me'}"><td>${k + 1}</td><td class="nm">${nameOf(x.id)}</td><td>${x.sp}</td><td>${x.s}</td><td>${x.n}</td><td>${x.plus}:${x.minus}</td><td>${x.sp ? (x.avgSum / x.sp).toFixed(1) : '–'}</td><td><b>${x.pts}</b></td></tr>`).join('');
+    const days = {};
+    T.fixtures.forEach(f => (days[f.day] = days[f.day] || []).push(f));
+    const plan = Object.keys(days).map(d => `<div class="day"><div class="lab">Spieltag ${d}</div>${days[d].map(f =>
+      `<div class="fx${nx && nx.m === f ? ' cur' : ''}"><span>${nameOf(f.a)}</span><b>${f.w !== null ? f.sa + ' : ' + f.sb : '–'}</b><span>${nameOf(f.b)}</span></div>`).join('')}</div>`).join('');
+    body = `<div class="scroll"><table class="mstats left ltable"><thead><tr><th>#</th><th>Spieler</th><th>Sp</th><th>S</th><th>N</th><th>${T.unit === 'sets' ? 'Sätze' : 'Legs'}</th><th>Ø</th><th>Pkt</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="lab">Spielplan · ${fmtText(T, 0)}</div><div class="days">${plan}</div>`;
+  }
+  $('#setupBody').innerHTML = `
+    <button class="back" data-t="home">← Start</button>
+    <h2>${T.type === 'ko' ? 'K.o.-Turnier' : 'Liga'}</h2>
+    ${champ}${next}
+    ${body}
+    <button class="wipe${tourWipe ? ' armed' : ''}" data-t="end">${T.champ !== null ? 'Neues Turnier' : tourWipe ? 'Turnier wirklich abbrechen? Nochmal klicken' : 'Turnier abbrechen'}</button>`;
+  $('#setupBody').classList.add('wide');
+}
+
+/* ---------- Auslosung mit Animation ---------- */
+// Jeder Platz läuft kurz wie ein Glücksrad durch die Namen im Topf und bleibt dann stehen.
+let drawTimers = [], drawFinish = () => {};
+const stopDraw = () => { drawTimers.forEach(t => { clearTimeout(t); clearInterval(t); }); drawTimers = []; };
+
+function renderDraw() {
+  stopDraw();
+  const T = store.get('dart-tour', null);
+  if (!T) { setupStep = 'tourcfg'; return renderTourSetup(); }
+  const ko = T.type === 'ko';
+  const matches = ko ? T.rounds[0] : T.fixtures.filter(f => f.day === 1);
+  const slots = matches.flatMap((m, i) => [{ i, side: 'a', id: m.a }, { i, side: 'b', id: m.b }]);
+  const pot = shuffle(T.players.map(p => p.id));
+
+  $('#setupBody').innerHTML = `
+    <button class="back" data-t="home">← Start</button>
+    <h2>Auslosung</h2>
+    <p class="note">${ko ? 'K.o.-Turnier' : 'Liga · 1. Spieltag'} · ${T.players.length} Teilnehmer</p>
+    <div class="lab">Lostopf</div>
+    <div class="pot">${pot.map(id => `<span class="ball" data-id="${id}">${esc(T.players[id].name)}</span>`).join('')}</div>
+    <div class="lab">${ko ? roundName(0, T.total) : 'Spieltag 1'}</div>
+    <div class="draws">${matches.map((m, i) => `
+      <div class="dcard"><span class="dnum">${i + 1}</span>
+        <div class="dslot" data-s="${i}a">?</div><span class="vs">gegen</span><div class="dslot" data-s="${i}b">?</div>
+      </div>`).join('')}</div>
+    <div class="acts" id="drawActs"><button data-t="skip">Überspringen</button></div>`;
+  $('#setupBody').classList.add('wide');
+
+  const left = new Set(T.players.map(p => p.id));
+  const nameOf = id => id === null ? 'Freilos' : T.players[id].name;
+  const land = (sl, el) => {
+    el.textContent = nameOf(sl.id);
+    el.classList.remove('spin');
+    el.classList.add('pop', sl.id === null ? 'byeslot' : 'set');
+    if (sl.id !== null) {
+      left.delete(sl.id);
+      const ball = $(`.ball[data-id="${sl.id}"]`);
+      if (ball) ball.classList.add('gone');
+    }
+  };
+  const done = () => {
+    stopDraw();
+    $('#drawActs').innerHTML = `<button class="pri" data-t="drawDone">${ko ? 'Zum Turnierbaum' : 'Zum Spielplan'}</button>`;
+  };
+  drawFinish = () => {
+    stopDraw();
+    slots.forEach(sl => { const el = $(`[data-s="${sl.i}${sl.side}"]`); if (!el.classList.contains('set') && !el.classList.contains('byeslot')) land(sl, el); });
+    done();
+  };
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduce) return drawFinish();
+
+  // Tempo: bei vielen Teilnehmern etwas schneller
+  const spinMs = slots.length > 12 ? 420 : 650;
+  let k = 0;
+  const step = () => {
+    if (k >= slots.length) return done();
+    const sl = slots[k++], el = $(`[data-s="${sl.i}${sl.side}"]`);
+    if (!el) return;
+    el.classList.add('spin');
+    const pool = [...left];
+    const iv = setInterval(() => { el.textContent = nameOf(pool[Math.floor(Math.random() * pool.length)]); }, 60);
+    drawTimers.push(iv);
+    drawTimers.push(setTimeout(() => {
+      clearInterval(iv);
+      land(sl, el);
+      drawTimers.push(setTimeout(step, 280));
+    }, sl.id === null ? 300 : spinMs));
+  };
+  drawTimers.push(setTimeout(step, 500));
+}
+
+let tourWipe = false;
+$('#setup').addEventListener('click', e => {
+  const b = e.target.closest('button[data-t]');
+  if (!b || b.disabled) return;
+  const d = b.dataset, t = tourCfg();
+  switch (d.t) {
+    case 'open': setupStep = tourActive() ? 'tour' : 'tourcfg'; break;
+    case 'back': setupStep = 'opp'; break;
+    case 'home': stopDraw(); setupStep = 'opp'; tourWipe = false; break;
+    case 'type': t.type = d.v; break;
+    case 'unit': t.unit = d.v; break;
+    case 'rise': t.rise = d.v === '1'; break;
+    case 'n': t.n = Math.min(9, Math.max(1, t.n + +d.v)); break;
+    case 'lo': t.lo = Math.min(t.hi, Math.max(25, t.lo + +d.v)); break;
+    case 'hi': t.hi = Math.max(t.lo, Math.min(100, t.hi + +d.v)); break;
+    case 'bavg': t.players[+d.k].bot = Math.min(100, Math.max(25, t.players[+d.k].bot + +d.v)); break;
+    case 'rm': t.players.splice(+d.k, 1); break;
+    case 'addHuman': if (t.players.length < 16) t.players.push({ name: 'Spieler ' + (t.players.filter(p => !p.bot).length + 1), bot: 0 }); break;
+    case 'addBot': if (t.players.length < 16) t.players.push({ name: botName(t.players), bot: randAvg(t) }); break;
+    case 'start': store.set('dart-cfg2', CFG); tourCreate(t); setupStep = 'draw'; break;
+    case 'skip': drawFinish(); return;
+    case 'drawDone': stopDraw(); setupStep = 'tour'; break;
+    case 'play': return tourPlay();
+    case 'end':
+      if (tourActive() && !tourWipe) { tourWipe = true; break; }
+      tourWipe = false; store.set('dart-tour', null); setupStep = 'tourcfg'; break;
+  }
+  renderSetup();
+});
+$('#setup').addEventListener('input', e => {
+  if (e.target.classList.contains('tnm')) tourCfg().players[+e.target.dataset.k].name = e.target.value.slice(0, 16);
+});
+
+
+/* =========================================================
    Statistik-Seite – nur für dich (Spieler 1 / dein Name)
    ========================================================= */
 
@@ -1740,8 +2148,8 @@ function drawChart(fig) {
   ro.observe(fig);
 }
 
-function openSetup() {
-  setupStep = 'opp';
+function openSetup(step = 'opp') {
+  setupStep = step;
   wipeArmed = false;
   renderSetup();
   $('#setup').hidden = false;
@@ -1749,7 +2157,7 @@ function openSetup() {
 
 $('#setup').addEventListener('click', e => {
   const b = e.target.closest('button');
-  if (!b) return;
+  if (!b || b.dataset.t) return;          // Turnier-Knöpfe hat ein eigener Handler
   const c = CFG, d = b.dataset;
   if (d.opp) { c.opp = d.opp; setupStep = 'cfg'; }
   else if (d.mode) c.mode = d.mode;
@@ -1812,6 +2220,7 @@ $('#now').addEventListener('click', e => {
   const a = e.target.closest('[data-a]');
   if (!a) return;
   if (a.dataset.a === 'toStart') quitGame(!S.train);
+  else if (a.dataset.a === 'tourNext') { tourRecord(S); quitGame(false); }
   else if (a.dataset.a === 'rematch') newGame(CFG);
   else if (a.dataset.a === 'again') newGame(CFG);
 });
@@ -1820,7 +2229,8 @@ $('#now').addEventListener('click', e => {
 // finished = true: Spiel wurde gewonnen → Ergebnis auf dem Startbildschirm zeigen
 function quitGame(finished) {
   clearTimeout(botTimer);
-  lastResult = finished === true && S && S.win >= 0 ? resultOf(S) : null;
+  const toTour = !!(S && S.tour);          // Turnierspiel → zurück zur Turnierübersicht
+  lastResult = finished === true && S && S.win >= 0 && !toTour ? resultOf(S) : null;
   S = null;
   HIST = [];
   store.set('dart-state', null);
@@ -1832,7 +2242,7 @@ function quitGame(finished) {
   for (const n in TXT) { TXT[n].classList.remove('done', 'cur'); TXT[n].style.fill = ''; }
   $('#kp').hidden = false;
   render();
-  openSetup();
+  openSetup(toTour ? 'tour' : 'opp');
 }
 
 $('#quitBtn').onclick = () => { $('#confirm').hidden = false; $('#stayBtn').focus(); };
