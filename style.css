@@ -171,6 +171,32 @@
   .hint { font-size: var(--t-l); font-weight: 500; min-height: 33px; }
   .hint em { font-style: normal; color: var(--mute); font-weight: 400; }
   
+  /* Kreidetafel: eine Spalte pro Spieler */
+  .sb { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
+  .sb.many { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .col { background: var(--panel); border-radius: 16px; padding: 14px 16px 12px; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .2s, background .2s; }
+  .col.on { background: var(--key); box-shadow: inset 0 0 0 2px var(--c); }
+  .ch { display: flex; align-items: center; gap: 8px; font-size: var(--t-m); font-weight: 600; min-height: 24px; }
+  .ch i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+  .ch .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ch .lg { margin-left: auto; }
+  .rest { font-size: clamp(44px, 5.2vw, 76px); font-weight: 700; line-height: 1; letter-spacing: -.045em; font-variant-numeric: tabular-nums; margin: 10px 0 2px; }
+  .col:not(.on) .rest { color: #b9bec5; }
+  .meta { color: var(--mute); font-size: var(--t-xs); }
+  .visits { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); min-height: 34px; max-height: 196px; overflow: hidden;
+    font-size: var(--t-m); font-variant-numeric: tabular-nums; color: var(--mute);
+    -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+  .visits li { line-height: 1.55; min-height: 26px; display: flex; gap: 5px; align-items: center; }
+  .visits li.new { color: var(--ink); font-weight: 600; }
+  .visits .bust { color: var(--red); font-size: var(--t-s); }
+  .visits i { width: 9px; height: 9px; border-radius: 50%; }
+  .visits i.y { background: var(--c); }
+  .visits i.n { box-shadow: inset 0 0 0 1.5px var(--faint); }
+  .lg {
+    display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;
+    border-radius: 6px; background: var(--bg); color: var(--ink); font-size: var(--t-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+  }
+  
   /* Die drei Darts der Aufnahme */
   .slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0 8px; }
   .slots span {
@@ -238,6 +264,24 @@
   .nums button { min-height: 60px; padding: 0; font-size: 20px; font-variant-numeric: tabular-nums; }
   .nums .undo { color: var(--mute); font-size: 21px; }
   
+  /* Umschalter Einzeln / Summe */
+  .modesw { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--panel); border-radius: var(--radius); }
+  .modesw[hidden], .sumpad[hidden] { display: none; }
+  .kp .modesw button { min-height: 38px; background: transparent; color: var(--mute); font-size: var(--t-s); }
+  .kp .modesw button.on { background: var(--key-hover); color: var(--ink); font-weight: 600; }
+  .kp .modesw button:disabled { cursor: default; }
+  
+  /* Summen-Eingabe */
+  .sumpad { display: grid; gap: 8px; }
+  .sumval { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; background: var(--panel); border-radius: var(--radius); padding: 10px 18px; }
+  .sumval b { font-size: 44px; font-weight: 700; letter-spacing: -.04em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .sumval span { color: var(--mute); font-size: var(--t-s); }
+  .sumval.bad { animation: shake .4s ease-in-out; box-shadow: inset 0 0 0 2px var(--red); }
+  .sgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .sgrid button { min-height: 58px; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .sgrid .undo { color: var(--mute); }
+  .sumpad .undoS { min-height: 48px; color: var(--mute); }
+  
   /* Einfacher Modus (Around the Clock / Hase & Jäger): nur Treffer oder Miss */
   .simple { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .simple .hitB, .simple .missB {
@@ -265,6 +309,8 @@
   .panel.small .note { margin: 0 auto; }
   .panel.small .acts { display: grid; grid-template-columns: 1fr 1fr; margin: 24px 0 0; }
   .panel.small .acts button { min-height: 50px; }
+  .panel.small .acts.three { grid-template-columns: repeat(3, 1fr); }
+  .panel.small .acts button:disabled { opacity: .3; cursor: default; }
   #quitYes { background: var(--red); color: var(--bg); }
   #quitYes:hover { background: #ff7676; }
   #setup .panel { border: 0; }
@@ -314,7 +360,7 @@
   .hist i.now { background: var(--acc); }
   
   /* Legs: First to / Best of + Anzahl */
-  .small { color: var(--mute); font-size: var(--t-s); }
+  .unit { color: var(--mute); font-size: var(--t-s); }
   .legs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .stepper { display: flex; align-items: center; gap: 4px; background: var(--key); border-radius: var(--radius); padding: 3px; }
   .stepper button { min-height: 40px; width: 44px; padding: 0; font-size: 20px; background: transparent; color: var(--mute); }

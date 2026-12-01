@@ -123,6 +123,7 @@ if (S && Array.isArray(S.p) && !S.legsToWin) {
   S.legsToWin = 1; S.leg = 1; S.format = 'ft'; S.legs = 1;
   S.p.forEach(q => { q.legs = q.legs | 0; });
 }
+if (S && Array.isArray(S.p)) S.p.forEach(q => { if (!q.hist) q.hist = []; });
 let HIST = [];                            // für "Zurück"
 const DEFAULT_CFG = {
   mode: '501', DO: true, hase: 0,
@@ -131,6 +132,7 @@ const DEFAULT_CFG = {
   botAvg: 50,               // gewünschter 3-Dart-Average des Bots (25–100)
   format: 'ft',             // 'ft' = First to, 'bo' = Best of
   legs: 1,                  // First to N bzw. Best of N
+  inputMode: 'single',      // 'single' = jeden Dart einzeln, 'sum' = nur die Summe der Aufnahme
   // Training
   tKind: 'cot',             // 'cot' = Checkout-Training, 'dbl' = Doppel-Training
   cotN: 10,                 // Anzahl Versuche
@@ -183,7 +185,10 @@ function newGame(cfg) {
       name: String(x.name || '').trim().slice(0, 16) || 'Spieler',
       bot: x.bot | 0,   // 0 = Mensch, sonst Average des Bots
       rem: start, pos: 0, darts: 0, scored: 0, best: 0,
-      legs: 0       // gewonnene Legs
+      legs: 0,      // gewonnene Legs
+      ld: 0,        // Darts im aktuellen Leg
+      hist: [],     // Aufnahmen im aktuellen Leg (Kreidetafel)
+      form: x.bot ? botForm(x.bot) : 0   // Tagesform des Bots in diesem Leg
     })),
     format: cfg.format, legs: cfg.legs,
     legsToWin: legsToWin(cfg),
@@ -216,6 +221,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
   d.p = (pt || landingPoint(m, n, aimed)).map(v => Math.round(v * 10) / 10);
   S.turn.push(d);
   P.darts++;
+  P.ld = (P.ld || 0) + 1;
   if (S.train) return trainDart(d, m, n);
   const value = n ? m * n : 0;
 
@@ -255,6 +261,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
 function legWon(i, text, sum = 0) {
   const P = S.p[i];
   P.legs++;
+  pushVisit(P, sum, false);
   S.last = { pi: i, d: S.turn, sum, bust: false };
   if (P.legs >= S.legsToWin) {
     S.win = i;
@@ -266,22 +273,29 @@ function legWon(i, text, sum = 0) {
   // Nächstes Leg: alles zurücksetzen, Anwurf wechselt reihum
   S.leg++;
   const start = startScore(S.mode);
-  S.p.forEach(q => { q.rem = start; q.pos = 0; });
+  S.p.forEach(q => { q.rem = start; q.pos = 0; q.ld = 0; q.hist = []; if (q.bot) q.form = botForm(q.bot); });
   S.turn = [];
   S.cur = (S.leg - 1) % S.p.length;
   S.tr = start;
   commit();
 }
 
-function endTurn(bust) {
+// Aufnahme für die Kreidetafel merken: bei 501/301 die Punkte, sonst Treffer/Fehlwürfe
+function pushVisit(P, sum, bust) {
+  if (!P.hist) P.hist = [];
+  P.hist.push(isX01(S.mode) ? (bust ? 'B' : sum) : S.turn.map(d => d.ok ? 1 : 0).join(''));
+}
+
+function endTurn(bust, fixedSum) {
   const P = S.p[S.cur];
-  const sum = bust ? 0 : S.turn.reduce((a, d) => a + (d.n ? d.m * d.n : 0), 0);
+  const sum = bust ? 0 : fixedSum ?? S.turn.reduce((a, d) => a + (d.n ? d.m * d.n : 0), 0);
   if (isX01(S.mode)) {
     P.scored += sum;
     P.best = Math.max(P.best, sum);
     if (sum === 180) flash('180!');
     else if (sum >= 100) flash(String(sum));
   }
+  pushVisit(P, sum, bust);
   S.last = { pi: S.cur, d: S.turn, sum, bust };
   S.turn = [];
   S.cur = (S.cur + 1) % S.p.length;
@@ -304,7 +318,78 @@ function handle(a) {
     if (n === 25 && m === 3) return;
     if (!S || S.p[S.cur].bot) return;
     dart(m, n);
+  } else if (a.t === 'sum') {
+    if (!S || S.p[S.cur].bot) return false;
+    return sumVisit(a.v | 0);
   } else if (a.t === 'undo') undo();
+}
+
+/* ---------- Eingabe als Summe (z. B. 91 statt T20 · 19 · D16) ---------- */
+
+// Diese Summen kann man mit 3 Darts nicht werfen
+const IMPOSSIBLE = [163, 166, 169, 172, 173, 175, 176, 178, 179];
+
+// Fragt nach einem Checkout, mit wie vielen Darts gecheckt wurde (für den richtigen Average)
+function askDarts(min, max, done) {
+  if (min >= max) return done(max);
+  const box = $('#ckq');
+  box.querySelectorAll('[data-d]').forEach(b => { b.disabled = +b.dataset.d < min || +b.dataset.d > max; });
+  box.hidden = false;
+  box.querySelector(`[data-d="${min}"]`).focus();
+  box.onclick = e => {
+    const b = e.target.closest('[data-d]');
+    if (!b || b.disabled) return;
+    box.hidden = true;
+    done(+b.dataset.d);
+  };
+}
+document.addEventListener('keydown', e => {
+  const box = $('#ckq');
+  if (box.hidden) return;
+  const b = box.querySelector(`[data-d="${e.key}"]`);
+  if (b && !b.disabled) { e.preventDefault(); b.click(); }
+});
+
+function sumVisit(v) {
+  if (!S || S.win >= 0 || S.turn.length || v < 0 || v > 180 || IMPOSSIBLE.includes(v)) return false;
+  if (S.train) return trainSum(v);
+  const P = S.p[S.cur], rest = P.rem - v;
+  const min = dartsNeeded(v, S.DO);
+  if (rest === 0 && min === Infinity) return false;            // z. B. 169 lässt sich nicht auschecken
+
+  const apply = darts => {
+    HIST.push(JSON.stringify(S));
+    S.msg = null;
+    P.darts += darts;
+    P.ld = (P.ld || 0) + darts;
+    if (rest < 0 || (S.DO && rest === 1)) { flash('Bust'); return endTurn(true); }
+    P.rem = rest;
+    if (rest === 0) {
+      P.scored += S.tr; P.best = Math.max(P.best, S.tr);
+      return legWon(S.cur, v + ' Checkout!', v);
+    }
+    endTurn(false, v);
+  };
+  if (rest === 0) askDarts(min, 3, apply); else apply(3);
+  return true;
+}
+
+function trainSum(v) {
+  const T = S.train, P = S.p[0], rest = P.rem - v;
+  const left = Math.min(3, T.dartsPer - T.used);
+  if (rest === 0 && dartsNeeded(v) > left) return false;
+  const save = () => { HIST.push(JSON.stringify(S)); S.msg = null; };
+  if (rest === 0) {
+    askDarts(dartsNeeded(v), left, n => { save(); T.used += n; P.darts += n; attemptDone(true); });
+    return true;
+  }
+  save();
+  T.used += left;
+  P.darts += left;
+  if (rest < 0 || rest === 1) { P.rem = S.tr; flash('Bust'); }
+  else P.rem = rest;
+  if (T.used >= T.dartsPer) attemptDone(false); else turnOver();
+  return true;
 }
 
 
@@ -529,7 +614,31 @@ function interp(table, x) {
 
 // Checkout-Quote (Treffer pro Dart aufs Doppel) steigt mit dem Average – grob wie bei echten Spielern
 const doubleRate = avg => Math.min(45, Math.max(2.6, 4 + (avg - 25) * 0.48));
-const botSpread = (avg, onDouble) => onDouble ? interp(RATE_TO_SPREAD, doubleRate(avg)) : interp(AVG_TO_SPREAD, avg);
+
+// ---- Tagesform: jedes Leg spielt der Bot etwas anders ----
+// Meist nahe am eingestellten Average, höchstens ±15 daneben.
+// Zuschlag per Simulation ermittelt, damit das typische Leg genau beim eingestellten Wert landet.
+const FORM_OFFSET = [[25, -2], [30, 1], [35, 3], [65, 4], [70, 5], [75, 6], [80, 7.5], [85, 8], [90, 10], [95, 11], [100, 12]];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function botForm(avg) {
+  const day = clamp(avg + gauss() * 6, avg - 15, avg + 15);
+  return day + interp(FORM_OFFSET, avg);
+}
+
+// Streuung für den nächsten Wurf.
+// Bei 501/301 gleicht der Bot im Leg aus: liegt sein bisheriger Leg-Average über der Tagesform,
+// wirft er ungenauer – liegt er darunter, genauer. So bleibt das Leg im Bereich ±15.
+function botSpread(P, onDouble) {
+  const form = P.form || P.bot;
+  let eff = form, effD = form;
+  if (isX01(S.mode) && P.ld >= 6) {
+    const running = (startScore(S.mode) - P.rem) / P.ld * 3;
+    eff = clamp(form + 3 * (form - running), 20, 115);
+    effD = clamp(form + 4 * (form - running), 15, 130);
+  }
+  if (onDouble) return interp(RATE_TO_SPREAD, Math.min(70, Math.max(2.6, 4 + (effD - 25) * 0.48)));
+  return eff > 100 ? 5.9 * 100 / eff : interp(AVG_TO_SPREAD, eff);
+}
 const botLabel = avg => 'Bot · Ø ' + avg;
 
 const gauss = () => {
@@ -604,7 +713,7 @@ function scheduleBot() {
     if (!S || S.win >= 0 || !S.p[S.cur].bot) return;
     const aim = botAim();
     const [x, y] = aimPoint(aim.m, aim.n);
-    const sd = botSpread(S.p[S.cur].bot, aim.m === 2 || aim.n === 25);
+    const sd = botSpread(S.p[S.cur], aim.m === 2 || aim.n === 25);
     const px = x + gauss() * sd, py = y + gauss() * sd;
     const [m, n] = fieldAt(px, py);
     dart(m, n, [px, py]);
@@ -783,6 +892,38 @@ function view() {
 }
 
 let shownMsg = null;
+
+// Kreidetafel: pro Spieler eine Spalte – oben der Rest, darunter die geworfenen Aufnahmen (neueste oben)
+function scoreboardHTML() {
+  const cols = S.p.map((q, k) => {
+    let rest, meta;
+    if (isX01(S.mode)) {
+      rest = q.rem;
+      meta = q.darts ? 'Ø ' + (q.scored / q.darts * 3).toFixed(1) : 'Ø –';
+    } else if (S.mode === 'atc') {
+      rest = q.pos > 20 ? '✓' : (atcTarget(q) === 25 ? 'Bull' : atcTarget(q));
+      meta = Math.min(q.pos, 21) + ' von 21';
+    } else {
+      rest = lbl(2, hjTarget(S, k));
+      meta = k === S.hase ? 'Hase' : 'Jäger';
+    }
+    if (q.bot) meta += ' · Bot Ø ' + q.bot;
+    const visits = (q.hist || []).slice().reverse().slice(0, 8).map((h, j) => {
+      const cls = j === 0 ? ' class="new"' : '';
+      if (h === 'B') return `<li${cls}><span class="bust">Bust</span></li>`;
+      if (typeof h === 'string') return `<li${cls}>${[...h].map(x => `<i class="${x === '1' ? 'y' : 'n'}"></i>`).join('')}</li>`;
+      return `<li${cls}>${h}</li>`;
+    }).join('');
+    const legs = S.legsToWin > 1 ? `<span class="lg" title="Gewonnene Legs">${q.legs}</span>` : '';
+    return `<div class="col${k === S.cur ? ' on' : ''}" style="--c:${pc(k)}">
+      <div class="ch"><i></i><span class="nm">${esc(q.name)}</span>${legs}</div>
+      <div class="rest">${esc(rest)}</div>
+      <div class="meta">${esc(meta)}</div>
+      <ol class="visits">${visits}</ol>
+    </div>`;
+  }).join('');
+  return `<div class="sb${S.p.length > 4 ? ' many' : ''}" style="--n:${S.p.length}">${cols}</div>`;
+}
 // Leg-Stand wie „3:1“ (Gewinner zuerst)
 const legScore = s => [s.p[s.win].legs, ...s.p.filter((_, k) => k !== s.win).map(q => q.legs)].join(':');
 function render() {
@@ -803,7 +944,7 @@ function render() {
     return `<span class="f${d.ok ? ' ok' : ''}" style="--c:${pc(S.cur)}">${lbl(d.m, d.n)}</span>`;
   }).join('');
   const last = S.last
-    ? `Letzte Aufnahme · ${esc(S.p[S.last.pi].name)}: ${S.last.d.map(d => d.ok === false ? '✕' : lbl(d.m, d.n)).join(' ')}${isX01(S.mode) ? (S.last.bust ? ' = Bust' : ' = ' + S.last.sum) : ''}`
+    ? `Letzte Aufnahme · ${esc(S.p[S.last.pi].name)}: ${S.last.d.length ? S.last.d.map(d => d.ok === false ? '✕' : lbl(d.m, d.n)).join(' ') + (isX01(S.mode) ? (S.last.bust ? ' = Bust' : ' = ' + S.last.sum) : '') : (S.last.bust ? 'Bust' : S.last.sum)}`
     : '';
 
   $('#now').innerHTML = W && S.train ? trainResultHTML()
@@ -812,9 +953,12 @@ function render() {
        <div class="big win">${esc(W.name)} gewinnt${S.legsToWin > 1 ? ' ' + legScore(S) : ''}</div>
        <p class="note">Gleich geht’s zurück zum Start …</p>
        <div class="acts"><button class="pri" data-a="toStart">Weiter</button></div>`
-    : `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}${P.bot ? `<span class="tag">${botLabel(P.bot)}</span>` : ''}${role(S.cur)}${S.train ? '<span class="tag">Training</span>' : ''}</div>
+    : S.train
+    ? `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}<span class="tag">Training</span></div>
        <div class="big">${esc(v.big)}</div>
-       <div class="hint">${v.hint}</div>
+       <div class="hint">${v.hint}</div>`
+    : `${scoreboardHTML()}
+       <div class="hint">${v.hint || `<em>${esc(P.name)} ist dran</em>`}</div>
        ${v.info ? `<div class="info">${v.info}</div>` : ''}
        ${v.path ? `<div class="path" style="--c:${pc(S.cur)}">${v.path.map(p => `<span class="${p.st}">${p.lbl}</span>`).join('')}</div>` : ''}
        <div class="slots">${slots}</div>
@@ -826,26 +970,7 @@ function render() {
     const log = S.train.kind === 'cot' && S.train.log.length
       ? `<div class="path">${S.train.log.map(a => `<span class="${a.ok ? 'got' : 'done'}">${a.start}${a.ok ? ' · ' + a.darts : ''}</span>`).join('')}</div>` : '';
     $('#list').innerHTML = `<div class="pr"><i class="dot" style="background:var(--acc)"></i><span class="n">Bestwert</span><span class="m">${rec ? rec.history.length + '× gespielt' : 'noch keiner'}</span><b>${rec ? pct(rec.best) : '–'}</b></div>${log}`;
-  } else
-  $('#list').innerHTML = S.p.map((q, k) => {
-    let meta = '', value = '', bar = null;
-    if (isX01(S.mode)) {
-      meta = q.darts ? 'Ø ' + (q.scored / q.darts * 3).toFixed(1) : '';
-      value = q.rem;
-    } else if (S.mode === 'atc') {
-      value = q.pos > 20 ? '✓' : (atcTarget(q) === 25 ? 'Bull' : atcTarget(q));
-      bar = q.pos / 21;
-    } else {
-      meta = k === S.hase ? 'Hase' : 'Jäger';
-      value = lbl(2, hjTarget(S, k));
-      bar = k === S.hase ? q.pos / 21 : Math.min(1, q.pos / (S.p[S.hase].pos + 11));
-    }
-    const legs = S.legsToWin > 1 ? `<span class="lg" title="Gewonnene Legs">${q.legs}</span>` : '';
-    return `<div class="pr ${k === S.cur && S.win < 0 ? 'on' : ''}">
-      <i class="dot" style="background:${pc(k)}"></i><span class="n">${esc(q.name)}${legs}</span><span class="m">${meta}</span><b>${esc(value)}</b>
-      ${bar !== null ? `<div class="bar"><span style="width:${(bar * 100).toFixed(1)}%;background:${pc(k)}"></span></div>` : ''}
-    </div>`;
-  }).join('');
+  } else $('#list').innerHTML = '';
 
   // Einblender abspielen
   if (S.msg && S.msg.id !== shownMsg) {
@@ -859,7 +984,8 @@ function render() {
   }
 
   $('#kp').hidden = !!W;            // nach dem Sieg keine Eingabe mehr
-  keypad.setSimple(isX01(S.mode) ? null : v.quick);
+  const sumOK = isX01(S.mode) || (S.train && S.train.kind === 'cot');
+  keypad.configure(sumOK ? null : v.quick, sumOK, S.turn.length === 0);
   keypad.lock(S.win < 0 && P.bot ? 'Bot wirft …' : '');
 }
 
@@ -889,16 +1015,31 @@ const KEY_ROWS = [
 
 function createKeypad(el, out) {
   let mult = 1;      // 1 = Single (Standard), 2 = Double, 3 = Triple
-  let target = null; // gesetzt = einfacher Modus (nur Treffer / Miss)
+  let target = null; // gesetzt = Treffer/Miss-Modus (Around the Clock, Hase & Jäger, Doppel-Training)
+  let sumMode = false, sumAllowed = false, canSwitch = true;
+  let buf = '';      // Summen-Eingabe
 
   const key = k => k === null ? '<span></span>'
     : k === 'undo' ? '<button class="undo" data-u="1" aria-label="Letzten Wurf zurück">⌫</button>'
     : `<button data-n="${k}">${k}</button>`;
 
   el.innerHTML = `
+    <div class="modesw" hidden>
+      <button data-im="single">Einzeln</button><button data-im="sum">Summe</button>
+    </div>
     <div class="full">
       <div class="mult"><button data-m="2">Double</button><button data-m="3">Triple</button></div>
       <div class="nums">${KEY_ROWS.flat().map(key).join('')}</div>
+    </div>
+    <div class="sumpad" hidden>
+      <div class="sumval"><b>0</b><span>Punkte dieser Aufnahme</span></div>
+      <div class="sgrid">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => `<button data-dg="${d}">${d}</button>`).join('')}
+        <button data-del="1" class="undo" aria-label="Ziffer löschen">⌫</button>
+        <button data-dg="0">0</button>
+        <button data-ok="1" class="pri">OK</button>
+      </div>
+      <button class="undoS" data-u="1">↶ Letzte Aufnahme zurück</button>
     </div>
     <div class="simple" hidden>
       <button class="hitB" data-a="hit"><b>Treffer</b><span></span></button>
@@ -911,30 +1052,63 @@ function createKeypad(el, out) {
     el.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', +b.dataset.m === mult));
     bull.disabled = mult === 3;                 // Triple-Bull gibt es nicht
     bull.textContent = mult === 2 ? 'Bull' : '25';
+    el.querySelector('.sumval b').textContent = buf || '0';
   };
+  // Welcher Teil des Tastenfelds ist zu sehen?
+  const layout = () => {
+    const showSum = !target && sumAllowed && sumMode;
+    el.querySelector('.modesw').hidden = !!target || !sumAllowed;
+    el.querySelectorAll('[data-im]').forEach(b => {
+      b.classList.toggle('on', (b.dataset.im === 'sum') === sumMode);
+      b.disabled = !canSwitch;                 // mitten in der Aufnahme nicht umschalten
+    });
+    el.querySelector('.full').hidden = !!target || showSum;
+    el.querySelector('.sumpad').hidden = !showSum;
+    el.querySelector('.simple').hidden = !target;
+  };
+  const shake = () => {
+    const v = el.querySelector('.sumval');
+    v.classList.remove('bad'); void v.offsetWidth; v.classList.add('bad');
+    setTimeout(() => v.classList.remove('bad'), 700);   // roter Rahmen nur kurz
+  };
+
   // Nochmal drücken schaltet zurück auf Single
   const toggle = m => { mult = mult === m ? 1 : m; update(); };
   const hit = () => { if (target) out({ t: 'dart', m: target.m, n: target.n }); };
   const miss = () => out({ t: 'dart', m: 1, n: 0 });
+  const digit = d => { const nb = (buf + d).replace(/^0+(?=\d)/, ''); if (+nb <= 180) buf = nb; else shake(); update(); };
+  const submit = () => { if (out({ t: 'sum', v: +(buf || 0) }) === false) shake(); else { buf = ''; update(); } };
 
   el.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
-    if (e.detail) b.blur();   // nach Mausklick Fokus lösen, damit Enter immer „Treffer“ bleibt
-    if (b.dataset.a === 'hit') return hit();
-    if (b.dataset.a === 'miss') return miss();
-    if (b.dataset.m) return toggle(+b.dataset.m);
-    if (b.dataset.u) return out({ t: 'undo' });
-    if (b.dataset.n != null) { out({ t: 'dart', m: mult, n: +b.dataset.n }); mult = 1; update(); }
+    if (e.detail) b.blur();   // nach Mausklick Fokus lösen, damit Enter nicht doppelt zählt
+    const d = b.dataset;
+    if (d.im) { sumMode = d.im === 'sum'; CFG.inputMode = d.im; store.set('dart-cfg2', CFG); buf = ''; update(); return layout(); }
+    if (d.a === 'hit') return hit();
+    if (d.a === 'miss') return miss();
+    if (d.m) return toggle(+d.m);
+    if (d.u) { buf = ''; update(); return out({ t: 'undo' }); }
+    if (d.dg != null) return digit(d.dg);
+    if (d.del) { buf = buf.slice(0, -1); return update(); }
+    if (d.ok) return submit();
+    if (d.n != null) { out({ t: 'dart', m: mult, n: +d.n }); mult = 1; update(); }
   });
 
-  // Tastatur – voll: d / t = Double / Triple, 0 = daneben
-  //            einfach: Enter oder Leertaste = Treffer, 0 oder M = Miss
+  // Tastatur – Einzeln: d / t = Double / Triple, 0 = daneben
+  //            Summe: Ziffern tippen, Enter = OK, Backspace = Ziffer löschen (leer: Aufnahme zurück)
+  //            Treffer/Miss: Enter oder Leertaste = Treffer, 0 oder M = Miss
   //            immer: Backspace = zurück
   document.addEventListener('keydown', e => {
-    if (e.target.closest('input, select') || !$('#setup').hidden || !$('#confirm').hidden) return;
-    if (el.classList.contains('locked')) return;
+    if (e.target.closest('input, select') || !$('#setup').hidden || !$('#confirm').hidden || !$('#ckq').hidden) return;
+    if (el.classList.contains('locked') || el.hidden) return;
     const k = e.key.toLowerCase();
+    if (!target && sumAllowed && sumMode) {
+      if (/^[0-9]$/.test(k)) digit(k);
+      else if (k === 'enter') { e.preventDefault(); submit(); }
+      else if (k === 'backspace') { if (buf) { buf = buf.slice(0, -1); update(); } else out({ t: 'undo' }); }
+      return;
+    }
     if (k === 'backspace') out({ t: 'undo' });
     else if (k === '0' || (target && k === 'm')) miss();
     else if (target && (k === 'enter' || k === ' ')) {
@@ -947,12 +1121,14 @@ function createKeypad(el, out) {
 
   update();
   return {
-    // q = aktuelles Ziel → einfacher Modus; null → volles Tastenfeld
-    setSimple(q) {
+    // q: Ziel → Treffer/Miss-Modus; sum: Summen-Eingabe möglich; switchable: Umschalten gerade erlaubt
+    configure(q, sum, switchable) {
       target = q;
-      el.querySelector('.full').hidden = !!q;
-      el.querySelector('.simple').hidden = !q;
+      sumAllowed = sum;
+      canSwitch = switchable;
+      sumMode = CFG.inputMode === 'sum';
       if (q) el.querySelector('.hitB span').textContent = q.m === 1 && q.n === 25 ? '25 oder Bull' : lbl(q.m, q.n);
+      layout();
     },
     lock(text) {
       el.classList.toggle('locked', !!text);
@@ -1075,9 +1251,9 @@ function renderTrainSetup() {
       ${chips(RANGES, c.cotRange, 'data-cotr')}
       ${c.cotRange === 'custom' ? `
         <div class="legs" style="margin-top:8px">
-          <span class="small">von</span>
+          <span class="unit">von</span>
           <div class="stepper"><button data-rng="min:-10" ${c.cotMin <= 20 ? 'disabled' : ''} aria-label="Untergrenze kleiner">−</button><b>${c.cotMin}</b><button data-rng="min:10" ${c.cotMin >= c.cotMax ? 'disabled' : ''} aria-label="Untergrenze größer">+</button></div>
-          <span class="small">bis</span>
+          <span class="unit">bis</span>
           <div class="stepper"><button data-rng="max:-10" ${c.cotMax <= c.cotMin ? 'disabled' : ''} aria-label="Obergrenze kleiner">−</button><b>${c.cotMax}</b><button data-rng="max:10" ${c.cotMax >= 170 ? 'disabled' : ''} aria-label="Obergrenze größer">+</button></div>
         </div>` : ''}
       <p class="note">${checkoutPool(c.cotRange, c.cotMin, c.cotMax).length} mögliche Reste${c.cotRange === 'd2' ? ' – z. B. 61, 100, 110' : c.cotRange === 'd3' ? ' – z. B. 121, 141, 170' : ''}</p>
