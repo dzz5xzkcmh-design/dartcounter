@@ -123,15 +123,20 @@ if (S && Array.isArray(S.p) && !S.legsToWin) {
   S.legsToWin = 1; S.leg = 1; S.format = 'ft'; S.legs = 1;
   S.p.forEach(q => { q.legs = q.legs | 0; });
 }
-if (S && Array.isArray(S.p)) S.p.forEach(q => { if (!q.hist) q.hist = []; });
+if (S && Array.isArray(S.p)) {
+  if (!S.unit) { S.unit = 'legs'; S.set = 1; S.legInSet = S.leg; S.setLegs = 1; }
+  S.p.forEach(q => { if (!q.hist) q.hist = []; if (!q.st) q.st = newStats(); q.sets = q.sets | 0; });
+}
 let HIST = [];                            // für "Zurück"
 const DEFAULT_CFG = {
   mode: '501', DO: true, hase: 0,
   opp: 'bot',               // 'bot' = gegen den Bot, 'human' = gegen Menschen
   humans: ['Tim', 'Spieler 2'],
   botAvg: 50,               // gewünschter 3-Dart-Average des Bots (25–100)
+  unit: 'legs',             // 'legs' = Match über Legs, 'sets' = Satzmodus wie bei der WM
   format: 'ft',             // 'ft' = First to, 'bo' = Best of
-  legs: 1,                  // First to N bzw. Best of N
+  legs: 1,                  // First to N bzw. Best of N (Legs oder Sätze, je nach unit)
+  setLegs: 3,               // Satzmodus: Legs, die man für einen Satz braucht
   inputMode: 'single',      // 'single' = jeden Dart einzeln, 'sum' = nur die Summe der Aufnahme
   // Training
   tKind: 'cot',             // 'cot' = Checkout-Training, 'dbl' = Doppel-Training
@@ -148,10 +153,15 @@ if (!Array.isArray(CFG.humans)) CFG.humans = [...DEFAULT_CFG.humans];
 CFG.botAvg = Math.min(100, Math.max(25, CFG.botAvg | 0 || 50));
 if (CFG.format !== 'bo') CFG.format = 'ft';
 CFG.legs = Math.max(1, CFG.legs | 0 || 1);
+if (CFG.unit !== 'sets') CFG.unit = 'legs';
+CFG.setLegs = Math.max(1, CFG.setLegs | 0 || 3);
 
 // Wie viele Legs braucht man zum Sieg?
 const legsToWin = c => c.format === 'bo' ? Math.ceil(c.legs / 2) : c.legs;
-const formatName = s => s.legsToWin > 1 ? (s.format === 'bo' ? 'Best of ' + s.legs : 'First to ' + s.legs) + ' · Leg ' + s.leg : '';
+const isMatch = s => s.unit === 'sets' || s.legsToWin > 1;     // mehr als ein einzelnes Leg?
+const formatName = s => s.unit === 'sets'
+  ? `${s.format === 'bo' ? 'Best of' : 'First to'} ${s.legs} ${s.legs === 1 ? 'Satz' : 'Sätze'} · Satz ${s.set} · Leg ${s.legInSet}`
+  : s.legsToWin > 1 ? (s.format === 'bo' ? 'Best of ' + s.legs : 'First to ' + s.legs) + ' · Leg ' + s.leg : '';
 
 // Spielerliste aus der Auswahl bauen
 function playersFromCfg(c) {
@@ -185,14 +195,19 @@ function newGame(cfg) {
       name: String(x.name || '').trim().slice(0, 16) || 'Spieler',
       bot: x.bot | 0,   // 0 = Mensch, sonst Average des Bots
       rem: start, pos: 0, darts: 0, scored: 0, best: 0,
-      legs: 0,      // gewonnene Legs
+      legs: 0,      // gewonnene Legs (im Satzmodus: im aktuellen Satz)
+      sets: 0,      // gewonnene Sätze
+      st: newStats(),   // Statistik dieses Matches
       ld: 0,        // Darts im aktuellen Leg
       hist: [],     // Aufnahmen im aktuellen Leg (Kreidetafel)
       form: x.bot ? botForm(x.bot) : 0   // Tagesform des Bots in diesem Leg
     })),
-    format: cfg.format, legs: cfg.legs,
-    legsToWin: legsToWin(cfg),
-    leg: 1,       // aktuelles Leg
+    unit: cfg.unit, format: cfg.format, legs: cfg.legs,
+    legsToWin: legsToWin(cfg),   // so viele Legs (bzw. Sätze) braucht man zum Sieg
+    setLegs: cfg.setLegs,        // Satzmodus: Legs pro Satz
+    leg: 1,       // aktuelles Leg (gesamt)
+    set: 1,       // aktueller Satz
+    legInSet: 1,  // Leg im aktuellen Satz
     cur: 0,       // wer ist dran
     turn: [],     // Würfe der aktuellen Aufnahme
     tr: start,    // Restpunkte zu Beginn der Aufnahme (für Bust)
@@ -206,6 +221,17 @@ function newGame(cfg) {
 }
 
 const flash = t => { S.msg = { t, id: Math.random().toString(36).slice(2) }; };
+
+// Statistik eines Spielers in einem Match
+function newStats() {
+  return {
+    f9p: 0, f9d: 0,              // Punkte und Darts der ersten 9 Darts jedes Legs (First-9-Average)
+    hi: 0, t100: 0, t140: 0, t180: 0,
+    dbl: 0, co: 0,               // Darts aufs Doppel und geschaffte Checkouts (→ Checkout-Quote)
+    bestCo: 0, bestLeg: 0,       // höchster Checkout, wenigste Darts für ein Leg
+    hits: 0, legsWon: 0          // Treffer (Around the Clock / Hase & Jäger), Legs insgesamt
+  };
+}
 
 function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt)
   if (!S || S.win >= 0) return;
@@ -224,6 +250,8 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
   P.ld = (P.ld || 0) + 1;
   if (S.train) return trainDart(d, m, n);
   const value = n ? m * n : 0;
+  // Dart aufs Doppel? (Rest war mit einem Dart checkbar)
+  if (isX01(S.mode) && S.DO && checkout(P.rem, 1, true)) P.st.dbl++;
 
   if (isX01(S.mode)) {
     const rest = P.rem - value;
@@ -239,6 +267,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
     d.t = { m: 1, n: t, all: true };          // worauf geworfen wurde (für die Miss-Animation)
     d.ok = n === t;
     if (d.ok) {
+      P.st.hits++;
       P.pos++;
       if (P.pos > 20) return legWon(i, P.name + ' gewinnt');
     }
@@ -246,6 +275,7 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
     d.t = { m: 2, n: hjTarget(S, i) };
     d.ok = m === 2 && n === d.t.n;
     if (d.ok) {
+      P.st.hits++;
       P.pos++;
       const h = S.p[S.hase].pos, j = S.p[1 - S.hase].pos;
       if (i === S.hase && h > 20) return legWon(i, 'Hase entkommt!');
@@ -257,36 +287,65 @@ function dart(m, n, pt) {   // pt = genauer Einschlagpunkt (nur beim Bot bekannt
   commit();
 }
 
-// Ein Leg ist gewonnen: Match vorbei – oder nächstes Leg starten
-function legWon(i, text, sum = 0) {
+// Ein Leg ist gewonnen: Match vorbei – oder nächstes Leg (bzw. nächster Satz)
+function legWon(i, text, sum = 0, darts = S.turn.length) {
   const P = S.p[i];
   P.legs++;
-  pushVisit(P, sum, false);
+  P.st.legsWon++;
+  if (isX01(S.mode)) {
+    P.st.co++;
+    P.st.bestCo = Math.max(P.st.bestCo, sum);
+    P.st.bestLeg = P.st.bestLeg ? Math.min(P.st.bestLeg, P.ld) : P.ld;
+  }
+  pushVisit(P, sum, false, darts);
   S.last = { pi: i, d: S.turn, sum, bust: false };
-  if (P.legs >= S.legsToWin) {
+
+  // Satzmodus: Satz gewonnen, wenn genug Legs im Satz
+  const setWon = S.unit === 'sets' && P.legs >= S.setLegs;
+  if (setWon) P.sets++;
+  const units = S.unit === 'sets' ? P.sets : P.legs;
+  if ((S.unit === 'legs' || setWon) && units >= S.legsToWin) {
     S.win = i;
-    flash(S.legsToWin > 1 ? P.name + ' gewinnt das Match' : text);
+    flash(isMatch(S) ? P.name + ' gewinnt das Match' : text);
+    saveMatch();
     return commit();
   }
   // „Tim gewinnt“ → einfach „Leg für Tim“; sonst z. B. „121 Checkout!“ + „Leg für Tim“ darunter
-  flash(text.includes(P.name) ? 'Leg für ' + P.name : text + '\nLeg für ' + P.name);
-  // Nächstes Leg: alles zurücksetzen, Anwurf wechselt reihum
+  const what = setWon ? 'Satz für ' : 'Leg für ';
+  flash(text.includes(P.name) ? what + P.name : text + '\n' + what + P.name);
+
+  // Nächstes Leg: alles zurücksetzen
   S.leg++;
+  if (S.unit === 'sets') {
+    if (setWon) { S.set++; S.legInSet = 1; S.p.forEach(q => { q.legs = 0; }); }
+    else S.legInSet++;
+    // Anwurf wechselt wie bei der WM: jeden Satz beginnt der Nächste, innerhalb des Satzes reihum
+    S.cur = (S.set - 1 + S.legInSet - 1) % S.p.length;
+  } else {
+    S.cur = (S.leg - 1) % S.p.length;   // Anwurf wechselt reihum
+  }
   const start = startScore(S.mode);
   S.p.forEach(q => { q.rem = start; q.pos = 0; q.ld = 0; q.hist = []; if (q.bot) q.form = botForm(q.bot); });
   S.turn = [];
-  S.cur = (S.leg - 1) % S.p.length;
   S.tr = start;
   commit();
 }
 
 // Aufnahme für die Kreidetafel merken: bei 501/301 die Punkte, sonst Treffer/Fehlwürfe
-function pushVisit(P, sum, bust) {
+function pushVisit(P, sum, bust, darts) {
   if (!P.hist) P.hist = [];
+  if (isX01(S.mode)) {
+    const st = P.st;
+    if (P.hist.length < 3) { st.f9p += bust ? 0 : sum; st.f9d += darts; }   // erste 3 Aufnahmen = First 9
+    if (!bust) {
+      st.hi = Math.max(st.hi, sum);
+      if (sum === 180) st.t180++; else if (sum >= 140) st.t140++; else if (sum >= 100) st.t100++;
+    }
+  }
   P.hist.push(isX01(S.mode) ? (bust ? 'B' : sum) : S.turn.map(d => d.ok ? 1 : 0).join(''));
 }
 
-function endTurn(bust, fixedSum) {
+function endTurn(bust, fixedSum, darts = S.turn.length) {
   const P = S.p[S.cur];
   const sum = bust ? 0 : fixedSum ?? S.turn.reduce((a, d) => a + (d.n ? d.m * d.n : 0), 0);
   if (isX01(S.mode)) {
@@ -295,7 +354,7 @@ function endTurn(bust, fixedSum) {
     if (sum === 180) flash('180!');
     else if (sum >= 100) flash(String(sum));
   }
-  pushVisit(P, sum, bust);
+  pushVisit(P, sum, bust, darts);
   S.last = { pi: S.cur, d: S.turn, sum, bust };
   S.turn = [];
   S.cur = (S.cur + 1) % S.p.length;
@@ -333,6 +392,11 @@ const IMPOSSIBLE = [163, 166, 169, 172, 173, 175, 176, 178, 179];
 function askDarts(min, max, done) {
   if (min >= max) return done(max);
   const box = $('#ckq');
+  box.onkey = null;
+  box.querySelector('.panel').innerHTML = `
+    <h2>Gecheckt mit …</h2>
+    <p class="note">Wie viele Darts hast du für das Finish gebraucht?</p>
+    <div class="acts three">${[1, 2, 3].map(n => `<button data-d="${n}">${n} ${n === 1 ? 'Dart' : 'Darts'}</button>`).join('')}</div>`;
   box.querySelectorAll('[data-d]').forEach(b => { b.disabled = +b.dataset.d < min || +b.dataset.d > max; });
   box.hidden = false;
   box.querySelector(`[data-d="${min}"]`).focus();
@@ -346,9 +410,87 @@ function askDarts(min, max, done) {
 document.addEventListener('keydown', e => {
   const box = $('#ckq');
   if (box.hidden) return;
+  if (box.onkey) { e.preventDefault(); e.stopImmediatePropagation(); return box.onkey(e.key); }
   const b = box.querySelector(`[data-d="${e.key}"]`);
-  if (b && !b.disabled) { e.preventDefault(); b.click(); }
+  // Taste nur für den Dialog verwenden – nicht zusätzlich ins Summenfeld tippen
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (b && !b.disabled) b.click();
 });
+
+// Wie viele Darts einer Aufnahme können aufs Doppel gegangen sein?
+// Probiert alle Wurf-Folgen durch, die zur Summe passen. Ein Dart zählt als „aufs Doppel“,
+// wenn der Rest davor mit einem Dart checkbar war.
+const dblCache = {};
+function doubleRange(rem, v, darts, finish) {
+  const key = [rem, v, darts, finish].join('|');
+  if (key in dblCache) return dblCache[key];
+  const opts = [{ m: 1, n: 0, v: 0 }, ...THROWS];
+  let lo = Infinity, hi = -1;
+  const walk = (left, sumLeft, k, dbl) => {
+    if (k === darts) {
+      if (sumLeft === 0 && (!finish || left === 0)) { lo = Math.min(lo, dbl); hi = Math.max(hi, dbl); }
+      return;
+    }
+    const atDouble = checkout(left, 1, true) ? 1 : 0;
+    for (const t of opts) {
+      if (t.v > sumLeft) continue;
+      const after = left - t.v;
+      const last = k === darts - 1;
+      if (finish && last) { if (after !== 0 || t.m !== 2) continue; }    // Finish nur mit Doppel
+      else if (after < 2 && !(finish && after === 0 && last)) continue;   // kein Bust unterwegs
+      walk(after, sumLeft - t.v, k + 1, dbl + atDouble);
+    }
+  };
+  walk(rem, v, 0, 0);
+  return dblCache[key] = hi < 0 ? null : [lo, hi];
+}
+
+// Dialog nach einer Aufnahme in der Summen-Eingabe.
+// finish = true: „Darts fürs Finish“ + „davon aufs Doppel“; sonst nur „Darts aufs Doppel“.
+function askVisit(rem, v, finish, done, fixed = null) {
+  const box = $('#ckq'), panel = box.querySelector('.panel');
+  const minFin = finish ? dartsNeeded(v) : 3;
+  let used = finish ? minFin : 3, dbl = null;
+  const range = () => fixed || doubleRange(rem, v, used, finish) || [0, 0];
+  const row = (label, attr, from, to, cur, all) => `
+    <div class="lab">${label}</div>
+    <div class="acts pick${all.length}">${all.map(n =>
+      `<button data-${attr}="${n}" class="${n === cur ? 'on' : ''}" ${n < from || n > to ? 'disabled' : ''}>${n}</button>`).join('')}</div>`;
+  const draw = () => {
+    const [lo, hi] = range();
+    if (dbl === null || dbl < lo || dbl > hi) dbl = lo === hi ? lo : null;
+    const miss = dbl === null ? 0 : dbl - (finish ? 1 : 0);
+    const setup = dbl === null ? 0 : used - dbl;
+    panel.innerHTML = `
+      <h2>${finish ? v + ' gecheckt' : fixed ? 'Bust' : 'Darts aufs Doppel?'}</h2>
+      <p class="note">${finish ? 'Wie viele Darts hast du gebraucht – und wie viele davon gingen aufs Doppel?' : `Du standest auf ${rem}. Wie viele Darts gingen aufs Doppel?`}</p>
+      ${finish ? row('Darts fürs Finish', 'used', minFin, 3, used, [1, 2, 3]) : ''}
+      ${row(finish ? 'Davon aufs Doppel' : 'Darts aufs Doppel', 'dbl', lo, hi, dbl, finish ? [1, 2, 3] : [0, 1, 2, 3])}
+      <p class="note sumup">${dbl === null ? '&nbsp;' : [
+        setup ? `${setup} zum Stellen` : '',
+        miss ? `${miss} am Doppel vorbei` : '',
+        finish ? '1 getroffen' : ''
+      ].filter(Boolean).join(' · ') || 'kein Dart aufs Doppel'}</p>
+      <div class="acts"><button class="pri" data-ok="1" ${dbl === null ? 'disabled' : ''}>Fertig</button></div>`;
+  };
+  draw();
+  box.hidden = false;
+  box.onclick = e => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (b.dataset.used) { used = +b.dataset.used; draw(); }
+    else if (b.dataset.dbl) { dbl = +b.dataset.dbl; draw(); }
+    else if (b.dataset.ok) { box.hidden = true; done(used, dbl); }
+  };
+  // Tastatur: Ziffern wählen (erst Finish-Darts, dann Doppel), Enter = Fertig
+  box.onkey = k => {
+    if (k === 'Enter') return box.querySelector('[data-ok]').click();
+    const want = finish && !box.dataset.step ? 'used' : 'dbl';
+    const b = box.querySelector(`[data-${want}="${k}"]`);
+    if (b && !b.disabled) { b.click(); if (want === 'used') box.dataset.step = '1'; }
+  };
+  delete box.dataset.step;
+}
 
 function sumVisit(v) {
   if (!S || S.win >= 0 || S.turn.length || v < 0 || v > 180 || IMPOSSIBLE.includes(v)) return false;
@@ -357,20 +499,38 @@ function sumVisit(v) {
   const min = dartsNeeded(v, S.DO);
   if (rest === 0 && min === Infinity) return false;            // z. B. 169 lässt sich nicht auschecken
 
-  const apply = darts => {
+  const apply = (darts, dbl = 0) => {
     HIST.push(JSON.stringify(S));
     S.msg = null;
     P.darts += darts;
     P.ld = (P.ld || 0) + darts;
-    if (rest < 0 || (S.DO && rest === 1)) { flash('Bust'); return endTurn(true); }
+    P.st.dbl += dbl;                      // Darts aufs Doppel – vom Spieler angegeben
+    if (rest < 0 || (S.DO && rest === 1)) { flash('Bust'); return endTurn(true, 0, 3); }
     P.rem = rest;
     if (rest === 0) {
       P.scored += S.tr; P.best = Math.max(P.best, S.tr);
-      return legWon(S.cur, v + ' Checkout!', v);
+      return legWon(S.cur, v + ' Checkout!', v, darts);
     }
-    endTurn(false, v);
+    endTurn(false, v, 3);
   };
-  if (rest === 0) askDarts(min, 3, apply); else apply(3);
+  const bust = rest < 0 || (S.DO && rest === 1);
+  if (!S.DO) { if (rest === 0) askDarts(min, 3, apply); else apply(3); return true; }
+  if (rest === 0) {
+    const r3 = doubleRange(P.rem, v, 3, true);
+    if (min === 3 && r3 && r3[0] === r3[1]) apply(3, r3[0]);   // eindeutig, z. B. 170 → nicht fragen
+    else askVisit(P.rem, v, true, apply);
+    return true;
+  }
+  // Bust auf einem Finish: 0–3 Darts können aufs Doppel gegangen sein
+  if (bust) {
+    if (dartsNeeded(P.rem) <= 3) askVisit(P.rem, v, false, apply, [0, 3]); else apply(3);
+    return true;
+  }
+  // Kein Checkout: nur fragen, wenn ein Dart aufs Doppel gehen konnte – und die Antwort nicht eindeutig ist
+  const range = doubleRange(P.rem, v, 3, false);
+  if (!range || range[1] === 0) apply(3);
+  else if (range[0] === range[1]) apply(3, range[0]);
+  else askVisit(P.rem, v, false, apply);
   return true;
 }
 
@@ -525,6 +685,8 @@ function finishTraining() {
   rec.history = [...rec.history, Math.round(quote * 1000) / 1000].slice(-10);
   all[key] = rec;
   store.set('dart-train', all);
+  // für den Verlauf auf der Statistik-Seite: jedes Ergebnis mit Datum
+  store.set('dart-trainlog', [...store.get('dart-trainlog', []), { d: Date.now(), key, name: trainName(T), quote }].slice(-500));
 
   S.result = { quote, isBest, best: rec.best, history: rec.history };
   if (S.turn.length) { S.last = { pi: 0, d: S.turn, sum: 0, bust: false }; S.turn = []; }
@@ -893,13 +1055,76 @@ function view() {
 
 let shownMsg = null;
 
+/* ---------- Statistik ---------- */
+
+const avg3 = (pts, darts) => darts ? (pts / darts * 3).toFixed(1) : '–';
+const pctOf = (a, b) => b ? Math.round(a / b * 100) + ' %' : '–';
+
+// Kennzahlen eines Spielers im Match (für Tabelle und Speicherung)
+function statsOf(q) {
+  const st = q.st || newStats();
+  return isX01(S.mode) ? [
+    ['Average', avg3(q.scored, q.darts), +(q.darts ? q.scored / q.darts * 3 : 0)],
+    ['First 9 Ø', avg3(st.f9p, st.f9d), st.f9d ? st.f9p / st.f9d * 3 : 0],
+    ['Höchste Aufnahme', st.hi || '–', st.hi],
+    ['100+', st.t100, st.t100],
+    ['140+', st.t140, st.t140],
+    ['180', st.t180, st.t180],
+    ...(S.DO ? [['Checkout-Quote', st.dbl ? `${pctOf(st.co, st.dbl)} (${st.co}/${st.dbl})` : '–', st.dbl ? st.co / st.dbl : 0]] : []),
+    ['Höchster Checkout', st.bestCo || '–', st.bestCo],
+    ['Bestes Leg', st.bestLeg ? st.bestLeg + ' Darts' : '–', st.bestLeg ? -st.bestLeg : -Infinity],
+    ['Legs gewonnen', st.legsWon, st.legsWon]
+  ] : [
+    ['Trefferquote', pctOf(st.hits, q.darts), q.darts ? st.hits / q.darts : 0],
+    ['Darts', q.darts, -q.darts],
+    ['Legs gewonnen', st.legsWon, st.legsWon]
+  ];
+}
+
+// Tabelle nach dem Match – der beste Wert jeder Zeile ist hervorgehoben
+function matchStatsHTML() {
+  const all = S.p.map(statsOf);
+  const rows = all[0].map((r, i) => {
+    const vals = all.map(a => a[i][2]);
+    const best = Math.max(...vals);
+    return `<tr><th>${r[0]}</th>${all.map(a => `<td class="${S.p.length > 1 && a[i][2] === best && vals.filter(v => v === best).length === 1 ? 'lead' : ''}">${esc(a[i][1])}</td>`).join('')}</tr>`;
+  }).join('');
+  return `<div class="scroll"><table class="mstats">
+    <thead><tr><th></th>${S.p.map((q, k) => `<th style="--c:${pc(k)}"><i></i>${esc(q.name)}</th>`).join('')}</tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+// Match für die Statistik-Seite speichern – nur für dich (Spieler 1 bzw. dein Name)
+const myName = () => String(CFG.humans[0] || '').trim().toLowerCase();
+function saveMatch() {
+  if (S.train) return;
+  const me = S.p.findIndex(q => !q.bot && q.name.trim().toLowerCase() === myName());
+  if (me < 0) return;
+  const P = S.p[me], st = P.st, u = q => S.unit === 'sets' ? q.sets : q.legs;
+  const rec = {
+    d: Date.now(), mode: S.mode, DO: S.DO, unit: S.unit, fmt: isMatch(S) ? formatName(S).split(' · ')[0] : '1 Leg',
+    opp: S.p.filter((_, k) => k !== me).map(q => q.bot ? 'Bot Ø ' + q.bot : q.name).join(', '),
+    bot: (S.p.find(q => q.bot) || {}).bot || 0,
+    won: S.win === me,
+    score: [u(P), ...S.p.filter((_, k) => k !== me).map(u)].join(':'),
+    avg: P.darts ? Math.round(P.scored / P.darts * 300) / 100 : 0,
+    f9: st.f9d ? Math.round(st.f9p / st.f9d * 300) / 100 : 0,
+    hi: st.hi, t100: st.t100, t140: st.t140, t180: st.t180,
+    dbl: st.dbl, co: st.co, bestCo: st.bestCo, bestLeg: st.bestLeg,
+    darts: P.darts, hits: st.hits, legs: st.legsWon
+  };
+  store.set('dart-stats', [...store.get('dart-stats', []), rec].slice(-500));
+}
+
 // Kreidetafel: pro Spieler eine Spalte – oben der Rest, darunter die geworfenen Aufnahmen (neueste oben)
 function scoreboardHTML() {
   const cols = S.p.map((q, k) => {
     let rest, meta;
     if (isX01(S.mode)) {
       rest = q.rem;
-      meta = q.darts ? 'Ø ' + (q.scored / q.darts * 3).toFixed(1) : 'Ø –';
+      // Live-Average dieses Legs und des ganzen Matches
+      const legAvg = q.ld ? ((startScore(S.mode) - q.rem) / q.ld * 3).toFixed(1) : '–';
+      meta = `Leg Ø ${legAvg}` + (isMatch(S) ? ` · Match Ø ${q.darts ? (q.scored / q.darts * 3).toFixed(1) : '–'}` : '') + ` · ${q.ld || 0} Darts`;
     } else if (S.mode === 'atc') {
       rest = q.pos > 20 ? '✓' : (atcTarget(q) === 25 ? 'Bull' : atcTarget(q));
       meta = Math.min(q.pos, 21) + ' von 21';
@@ -914,7 +1139,9 @@ function scoreboardHTML() {
       if (typeof h === 'string') return `<li${cls}>${[...h].map(x => `<i class="${x === '1' ? 'y' : 'n'}"></i>`).join('')}</li>`;
       return `<li${cls}>${h}</li>`;
     }).join('');
-    const legs = S.legsToWin > 1 ? `<span class="lg" title="Gewonnene Legs">${q.legs}</span>` : '';
+    const legs = S.unit === 'sets'
+      ? `<span class="lg" title="Gewonnene Sätze">S ${q.sets}</span><span class="lg" title="Legs im aktuellen Satz">L ${q.legs}</span>`
+      : S.legsToWin > 1 ? `<span class="lg" title="Gewonnene Legs">${q.legs}</span>` : '';
     return `<div class="col${k === S.cur ? ' on' : ''}" style="--c:${pc(k)}">
       <div class="ch"><i></i><span class="nm">${esc(q.name)}</span>${legs}</div>
       <div class="rest">${esc(rest)}</div>
@@ -925,7 +1152,10 @@ function scoreboardHTML() {
   return `<div class="sb${S.p.length > 4 ? ' many' : ''}" style="--n:${S.p.length}">${cols}</div>`;
 }
 // Leg-Stand wie „3:1“ (Gewinner zuerst)
-const legScore = s => [s.p[s.win].legs, ...s.p.filter((_, k) => k !== s.win).map(q => q.legs)].join(':');
+const legScore = s => {
+  const u = q => s.unit === 'sets' ? q.sets : q.legs;
+  return [u(s.p[s.win]), ...s.p.filter((_, k) => k !== s.win).map(u)].join(':');
+};
 function render() {
   $('#quitBtn').hidden = !S || S.win >= 0;
   if (!S) return;
@@ -950,9 +1180,9 @@ function render() {
   $('#now').innerHTML = W && S.train ? trainResultHTML()
     : W
     ? `<div class="who"><i style="background:${pc(S.win)}"></i>Spiel vorbei</div>
-       <div class="big win">${esc(W.name)} gewinnt${S.legsToWin > 1 ? ' ' + legScore(S) : ''}</div>
-       <p class="note">Gleich geht’s zurück zum Start …</p>
-       <div class="acts"><button class="pri" data-a="toStart">Weiter</button></div>`
+       <div class="big win">${esc(W.name)} gewinnt${isMatch(S) ? ' ' + legScore(S) : ''}</div>
+       ${matchStatsHTML()}
+       <div class="acts"><button class="pri" data-a="rematch">Revanche</button><button data-a="toStart">Zum Start</button></div>`
     : S.train
     ? `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}<span class="tag">Training</span></div>
        <div class="big">${esc(v.big)}</div>
@@ -989,15 +1219,10 @@ function render() {
   keypad.lock(S.win < 0 && P.bot ? 'Bot wirft …' : '');
 }
 
-let winTimer = null;
-const WIN_PAUSE = 3200;   // so lange bleibt der Sieg sichtbar (ms)
-
 function commit() {
   store.set('dart-state', S);
   render();
   scheduleBot();
-  clearTimeout(winTimer);
-  if (S && S.win >= 0 && !S.train) winTimer = setTimeout(() => quitGame(true), WIN_PAUSE);  // Training bleibt stehen
 }
 
 
@@ -1146,11 +1371,12 @@ let setupStep = 'opp'; // 'opp' = Gegner wählen, 'cfg' = Einstellungen
 let lastResult = null; // { name, mode } des zuletzt beendeten Spiels
 const resultOf = s => ({
   name: s.p[s.win].name,
-  score: s.legsToWin > 1 ? legScore(s) : '',
-  mode: modeName(s) + (s.legsToWin > 1 ? ' · ' + (s.format === 'bo' ? 'Best of ' : 'First to ') + s.legs : '')
+  score: isMatch(s) ? legScore(s) : '',
+  mode: modeName(s) + (isMatch(s) ? ' · ' + (s.format === 'bo' ? 'Best of ' : 'First to ') + s.legs + (s.unit === 'sets' ? ' Sätze' : '') : '')
 });
 
 function renderSetup() {
+  $('#setupBody').classList.remove('wide');
   const c = CFG, hj = c.mode === 'hj', vsBot = c.opp === 'bot';
   const close = '';
 
@@ -1168,9 +1394,13 @@ function renderSetup() {
         <button data-opp="human"><b>Gegen Menschen</b><span>Zwei oder mehr Spieler am selben Board</span></button>
         <button data-opp="bot"><b>Gegen den Bot</b><span>Allein spielen mit einstellbarem Average</span></button>
         <button data-opp="train"><b>Training</b><span>Checkouts und Doppel üben – mit Bestwerten</span></button>
-      </div>`;
+      </div>
+      <button class="statsBtn" data-a="stats">Deine Statistiken <span>→</span></button>`;
     return;
   }
+
+  // ---- Statistik-Seite ----
+  if (setupStep === 'stats') return renderStats();
 
   // ---- Schritt 2a: Training ----
   if (c.opp === 'train') return renderTrainSetup();
@@ -1213,16 +1443,30 @@ function renderSetup() {
     ${isX01(c.mode) ? chips([['1', 'Double-Out'], ['0', 'Single-Out']], c.DO ? '1' : '0', 'data-do') : ''}
     ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
-    <div class="lab">Legs</div>
-    <div class="legs">
+    <div class="lab">Format</div>
+    ${chips([['legs', 'Legs'], ['sets', 'Sätze · wie bei der WM']], c.unit, 'data-unit')}
+    <div class="legs" style="margin-top:8px">
       ${chips([['ft', 'First to'], ['bo', 'Best of']], c.format, 'data-format')}
       <div class="stepper">
-        <button data-step="-1" aria-label="Weniger Legs" ${c.legs <= 1 ? 'disabled' : ''}>−</button>
+        <button data-step="-1" aria-label="Weniger" ${c.legs <= 1 ? 'disabled' : ''}>−</button>
         <b>${c.legs}</b>
-        <button data-step="1" aria-label="Mehr Legs" ${c.legs >= (c.format === 'bo' ? 21 : 11) ? 'disabled' : ''}>+</button>
+        <button data-step="1" aria-label="Mehr" ${c.legs >= (c.format === 'bo' ? 21 : 11) ? 'disabled' : ''}>+</button>
       </div>
+      <span class="unit">${c.unit === 'sets' ? (c.legs === 1 ? 'Satz' : 'Sätze') : (c.legs === 1 ? 'Leg' : 'Legs')}</span>
     </div>
-    <p class="note">${c.legs === 1 && c.format === 'ft' ? 'Ein einzelnes Leg entscheidet.' : `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Leg' : 'Legs'} gewinnt, holt das Match.`}</p>
+    ${c.unit === 'sets' ? `
+    <div class="legs" style="margin-top:8px">
+      <span class="unit">Ein Satz geht an, wer zuerst</span>
+      <div class="stepper">
+        <button data-sl="-1" aria-label="Weniger Legs pro Satz" ${c.setLegs <= 1 ? 'disabled' : ''}>−</button>
+        <b>${c.setLegs}</b>
+        <button data-sl="1" aria-label="Mehr Legs pro Satz" ${c.setLegs >= 6 ? 'disabled' : ''}>+</button>
+      </div>
+      <span class="unit">${c.setLegs === 1 ? 'Leg' : 'Legs'} gewinnt</span>
+    </div>` : ''}
+    <p class="note">${c.unit === 'sets'
+      ? `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Satz' : 'Sätze'} gewinnt, holt das Match – jeder Satz geht an den, der zuerst ${c.setLegs} ${c.setLegs === 1 ? 'Leg' : 'Legs'} gewinnt.${c.setLegs === 3 ? ' So wird bei der WM gespielt.' : ''}`
+      : c.legs === 1 && c.format === 'ft' ? 'Ein einzelnes Leg entscheidet.' : `Wer zuerst ${legsToWin(c)} ${legsToWin(c) === 1 ? 'Leg' : 'Legs'} gewinnt, holt das Match.`}</p>
     <div class="lab">${vsBot ? 'Dein Name' : 'Spieler'}</div>
     ${nameRows}
     ${!vsBot && !hj ? '<button class="add">+ Spieler</button>' : ''}
@@ -1277,8 +1521,127 @@ function renderTrainSetup() {
     <button class="go pri">Training starten</button>`;
 }
 
+/* =========================================================
+   Statistik-Seite – nur für dich (Spieler 1 / dein Name)
+   ========================================================= */
+
+let wipeArmed = false;
+const CHARTS = {};   // Daten der Verlaufskurven, gezeichnet nach dem Einfügen in die Seite
+const fmtDate = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+const MODE_NAMES = { '501': '501', '301': '301', atc: 'Around the Clock', hj: 'Hase & Jäger' };
+
+function renderStats() {
+  const games = store.get('dart-stats', []);
+  const x01 = games.filter(g => g.mode === '501' || g.mode === '301');
+  const sum = (arr, f) => arr.reduce((a, g) => a + (f(g) || 0), 0);
+  const wins = games.filter(g => g.won).length;
+  const darts = sum(x01, g => g.darts);
+  const name = String(CFG.humans[0] || '').trim() || 'du';
+
+  // Kennzahlen
+  const tiles = [
+    ['Spiele', games.length, games.length ? `${wins} gewonnen · ${pctOf(wins, games.length)}` : ''],
+    ['Average', darts ? (sum(x01, g => g.avg * g.darts) / darts).toFixed(1) : '–', x01.length ? `bester: ${Math.max(...x01.map(g => g.avg)).toFixed(1)}` : '501/301'],
+    ['First 9 Ø', x01.length ? (sum(x01, g => g.f9) / x01.length).toFixed(1) : '–', 'pro Match gemittelt'],
+    ['Checkout-Quote', pctOf(sum(x01, g => g.co), sum(x01, g => g.dbl)), `${sum(x01, g => g.co)} von ${sum(x01, g => g.dbl)} Darts`],
+    ['180er', sum(x01, g => g.t180), `140+: ${sum(x01, g => g.t140)} · 100+: ${sum(x01, g => g.t100)}`],
+    ['Höchster Checkout', Math.max(0, ...x01.map(g => g.bestCo)) || '–', ''],
+    ['Bestes Leg', Math.min(...x01.map(g => g.bestLeg).filter(Boolean)) || '–', 'Darts']
+  ].map(([l, v, sub]) => `<div class="tile"><span>${l}</span><b>${v === Infinity ? '–' : v}</b><small>${sub}</small></div>`).join('');
+
+  // Verlauf Average (letzte 30 Spiele 501/301)
+  const lastX = x01.slice(-30);
+  CHARTS.avg = {
+    ys: lastX.map(g => g.avg),
+    tips: lastX.map(g => `${fmtDate(g.d)} · ${MODE_NAMES[g.mode]} gegen ${g.opp} · ${g.won ? 'Sieg' : 'Niederlage'} ${g.score} · Ø ${g.avg.toFixed(1)}`),
+    fmt: v => v.toFixed(1)
+  };
+
+  // Bilanz gegen den Bot, nach eingestelltem Average
+  const bots = {};
+  games.filter(g => g.bot).forEach(g => { const b = bots[g.bot] || (bots[g.bot] = [0, 0]); b[g.won ? 0 : 1]++; });
+  const botRows = Object.keys(bots).sort((a, b) => a - b).map(k =>
+    `<tr><th>Bot Ø ${k}</th><td>${bots[k][0]} Siege</td><td>${bots[k][1]} Niederlagen</td><td>${pctOf(bots[k][0], bots[k][0] + bots[k][1])}</td></tr>`).join('');
+
+  // Letzte Spiele
+  const recent = games.slice(-10).reverse().map(g => `<tr>
+    <td>${fmtDate(g.d)}</td><td>${MODE_NAMES[g.mode] || ''} · ${esc(g.fmt)}</td><td>${esc(g.opp)}</td>
+    <td class="${g.won ? 'w' : 'l'}">${g.won ? 'Sieg' : 'Niederlage'} ${esc(g.score)}</td>
+    <td>${g.mode === '501' || g.mode === '301' ? 'Ø ' + g.avg.toFixed(1) : pctOf(g.hits, g.darts) + ' Treffer'}</td></tr>`).join('');
+
+  // Training: je Übung ein eigener kleiner Verlauf
+  const tlog = store.get('dart-trainlog', []);
+  const byKey = {};
+  tlog.forEach(e => (byKey[e.key] = byKey[e.key] || []).push(e));
+  const tBlocks = Object.keys(byKey).map((k, i) => {
+    const list = byKey[k].slice(-20);
+    CHARTS['t' + i] = { ys: list.map(e => e.quote * 100), tips: list.map(e => `${fmtDate(e.d)} · ${Math.round(e.quote * 100)} %`), fmt: v => Math.round(v) + ' %', pct: true };
+    const best = Math.max(...byKey[k].map(e => e.quote));
+    return `<div class="tblock"><div class="thead"><b>${esc(list[list.length - 1].name)}</b><span>${byKey[k].length}× · Bestwert ${pct(best)} · zuletzt ${pct(list[list.length - 1].quote)}</span></div>
+      <div class="fig small" data-chart="t${i}"></div></div>`;
+  }).join('');
+
+  $('#setupBody').innerHTML = `
+    <button class="back" data-a="back">← Zurück</button>
+    <h2>Statistiken <span class="unit">· ${esc(name)}</span></h2>
+    ${games.length || tlog.length ? '' : `<p class="note">Noch nichts gespeichert. Gespeichert werden Spiele, in denen <b>${esc(name)}</b> als Spieler 1 mitspielt, und alle Trainings.</p>`}
+    ${games.length ? `
+      <div class="tiles">${tiles}</div>
+      <div class="lab">Dein Average – letzte ${lastX.length} Spiele 501/301</div>
+      ${lastX.length > 1 ? '<div class="fig" data-chart="avg"></div>' : '<p class="note">Die Kurve erscheint ab zwei Spielen 501/301.</p>'}
+      ${botRows ? `<div class="lab">Gegen den Bot</div><div class="scroll"><table class="mstats left">${botRows}</table></div>` : ''}
+      <div class="lab">Letzte Spiele</div>
+      <div class="scroll"><table class="mstats left recent">${recent}</table></div>` : ''}
+    ${tlog.length ? `<div class="lab">Training – Quote im Verlauf</div>${tBlocks}` : ''}
+    ${games.length || tlog.length ? `<button class="wipe${wipeArmed ? ' armed' : ''}" data-a="wipe">${wipeArmed ? 'Wirklich alles löschen? Nochmal klicken' : 'Statistiken löschen'}</button>` : ''}`;
+  $('#setupBody').classList.add('wide');
+  document.querySelectorAll('#setupBody .fig').forEach(drawChart);
+}
+
+// Linienkurve mit Hover-Tooltip, gezeichnet in echter Pixelgröße
+function drawChart(fig) {
+  const data = CHARTS[fig.dataset.chart];
+  if (!data || !data.ys.length) return;
+  const draw = () => {
+    const W = fig.clientWidth, H = fig.clientHeight;
+    if (!W) return;
+    const L = 40, R = 44, T = 14, B = 14;
+    let lo = Math.min(...data.ys), hi = Math.max(...data.ys);
+    if (data.pct) { lo = 0; hi = Math.max(50, Math.ceil(hi / 10) * 10); }
+    else { lo = Math.floor((lo - 5) / 10) * 10; hi = Math.ceil((hi + 5) / 10) * 10; }
+    const x = i => L + (data.ys.length === 1 ? (W - L - R) / 2 : i * (W - L - R) / (data.ys.length - 1));
+    const y = v => T + (hi - v) / (hi - lo || 1) * (H - T - B);
+    const ticks = [lo, (lo + hi) / 2, hi];
+    const pts = data.ys.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+    const last = data.ys.length - 1;
+    fig.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Verlauf">
+      ${ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="grid"/><text x="${L - 8}" y="${y(t)}" class="ax">${data.fmt(t)}</text>`).join('')}
+      <polyline points="${pts.join(' ')}" class="ln"/>
+      ${data.ys.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="${i === last ? 5 : 3.5}" class="pt"/>`).join('')}
+      <text x="${x(last) + 9}" y="${y(data.ys[last])}" class="lastv">${data.fmt(data.ys[last])}</text>
+      <line class="cross" y1="${T}" y2="${H - B}" x1="-10" x2="-10"/>
+    </svg><div class="tip" hidden></div>`;
+    const svg = fig.querySelector('svg'), tip = fig.querySelector('.tip'), cross = fig.querySelector('.cross');
+    svg.onpointermove = e => {
+      const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+      let i = 0, dmin = Infinity;
+      data.ys.forEach((_, k) => { const dd = Math.abs(x(k) - mx); if (dd < dmin) { dmin = dd; i = k; } });
+      cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i));
+      tip.hidden = false;
+      tip.textContent = data.tips[i];
+      tip.style.left = Math.min(Math.max(x(i) - tip.offsetWidth / 2, 0), W - tip.offsetWidth) + 'px';
+      tip.style.top = Math.max(y(data.ys[i]) - tip.offsetHeight - 12, 0) + 'px';
+    };
+    svg.onpointerleave = () => { tip.hidden = true; cross.setAttribute('x1', -10); cross.setAttribute('x2', -10); };
+  };
+  draw();
+  const ro = new ResizeObserver(draw);
+  ro.observe(fig);
+}
+
 function openSetup() {
   setupStep = 'opp';
+  wipeArmed = false;
   renderSetup();
   $('#setup').hidden = false;
 }
@@ -1313,7 +1676,15 @@ $('#setup').addEventListener('click', e => {
     c.legs = Math.min(c.format === 'bo' ? 21 : 11, Math.max(1, c.legs + step * +d.step));
   }
   else if (d.hase) c.hase = +d.hase;
+  else if (d.unit) c.unit = d.unit;
+  else if (d.sl) c.setLegs = Math.min(6, Math.max(1, c.setLegs + +d.sl));
   else if (d.a === 'back') setupStep = 'opp';
+  else if (d.a === 'stats') setupStep = 'stats';
+  else if (d.a === 'wipe') {
+    // zweistufig: erst fragen, dann löschen
+    if (!wipeArmed) { wipeArmed = true; }
+    else { ['dart-stats', 'dart-trainlog', 'dart-train'].forEach(k => store.set(k, k === 'dart-train' ? {} : [])); wipeArmed = false; }
+  }
   else if (d.a === 'rematch') { lastResult = null; $('#setup').hidden = true; newGame(CFG); return; }
   else if (d.a === 'close') { $('#setup').hidden = true; return; }
   else if (b.classList.contains('add')) c.humans.push('Spieler ' + (c.humans.length + 1));
@@ -1339,6 +1710,7 @@ $('#now').addEventListener('click', e => {
   const a = e.target.closest('[data-a]');
   if (!a) return;
   if (a.dataset.a === 'toStart') quitGame(!S.train);
+  else if (a.dataset.a === 'rematch') newGame(CFG);
   else if (a.dataset.a === 'again') newGame(CFG);
 });
 
@@ -1346,7 +1718,6 @@ $('#now').addEventListener('click', e => {
 // finished = true: Spiel wurde gewonnen → Ergebnis auf dem Startbildschirm zeigen
 function quitGame(finished) {
   clearTimeout(botTimer);
-  clearTimeout(winTimer);
   lastResult = finished === true && S && S.win >= 0 ? resultOf(S) : null;
   S = null;
   HIST = [];
