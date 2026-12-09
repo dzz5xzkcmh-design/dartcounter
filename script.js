@@ -138,6 +138,7 @@ const DEFAULT_CFG = {
   format: 'ft',             // 'ft' = First to, 'bo' = Best of
   legs: 1,                  // First to N bzw. Best of N (Legs oder Sätze, je nach unit)
   setLegs: 3,               // Satzmodus: Legs, die man für einen Satz braucht
+  bullOff: true,            // 501/301: vor dem Spiel ausbullen, wer anfängt
   inputMode: 'single',      // 'single' = jeden Dart einzeln, 'sum' = nur die Summe der Aufnahme
   // Training
   tKind: 'cot',             // 'cot' = Checkout-Training, 'dbl' = Doppel-Training
@@ -231,6 +232,10 @@ function newGame(cfg) {
   };
   S.p.forEach(q => { q.pend = []; });   // Revier: angefangene Felder (Single getroffen)
   S.tour = cfg.tourRef || null;          // Turnierspiel? (Verweis auf das Spiel im Turnier)
+  S.first = 0;                           // wer das erste Leg beginnt (Ergebnis des Ausbullens)
+  if (isX01(S.mode) && S.p.length > 1 && cfg.bullOff !== false) {
+    S.bull = { order: S.p.map((_, k) => k), k: 0, res: {}, darts: [], tie: null };
+  }
   HIST = [];
   lastHistLen = 0;
   commit();
@@ -375,9 +380,9 @@ function legWon(i, text, sum = 0, darts = S.turn.length) {
     if (setWon) { S.set++; S.legInSet = 1; S.p.forEach(q => { q.legs = 0; }); }
     else S.legInSet++;
     // Anwurf wechselt wie bei der WM: jeden Satz beginnt der Nächste, innerhalb des Satzes reihum
-    S.cur = (S.set - 1 + S.legInSet - 1) % S.p.length;
+    S.cur = ((S.first || 0) + S.set - 1 + S.legInSet - 1) % S.p.length;
   } else {
-    S.cur = (S.leg - 1) % S.p.length;   // Anwurf wechselt reihum
+    S.cur = ((S.first || 0) + S.leg - 1) % S.p.length;   // Anwurf wechselt reihum, ab dem Bull-Gewinner
   }
   const start = startScore(S.mode);
   S.p.forEach(q => { q.rem = start; q.pos = 0; q.ld = 0; q.hist = []; if (q.bot) q.form = botForm(q.bot); });
@@ -936,8 +941,89 @@ function revAim() {
   return { m: 1, n: 25 };
 }
 
+/* ---------- Ausbullen: wer näher am Bull ist, beginnt ---------- */
+
+const BULL_CATS = { 50: 'Bull', 25: '25', 0: 'daneben' };
+const bullThrower = () => S.bull.order[S.bull.k];
+
+// Ein Wurf aufs Bull: cat = 50 / 25 / 0, pt = Einschlagpunkt (mm vom Mittelpunkt)
+function bullThrow(cat, pt) {
+  const B = S.bull, i = bullThrower();
+  if (!pt) {
+    // Mensch: zufälliger Punkt in der angegebenen Zone
+    const r = cat === 50 ? Math.random() * 5.5 : cat === 25 ? 7.5 + Math.random() * 7.5 : 18 + Math.random() * 40;
+    const a = Math.random() * Math.PI * 2;
+    pt = [r * Math.cos(a), r * Math.sin(a)];
+  }
+  B.res[i] = { cat, d: Math.hypot(pt[0], pt[1]) };
+  B.darts.push({ pi: i, p: pt.map(v => Math.round(v * 10) / 10) });
+  B.k++;
+  if (B.k >= B.order.length) return resolveBull();
+  commit();
+}
+
+function resolveBull() {
+  const B = S.bull;
+  const best = Math.max(...B.order.map(i => B.res[i].cat));
+  const tied = B.order.filter(i => B.res[i].cat === best);
+  if (tied.length === 1) return bullWinner(tied[0]);
+  // Gleichstand: unter Bots entscheidet der echte Abstand, sonst wird gefragt
+  if (tied.every(i => S.p[i].bot)) return bullWinner(tied.reduce((a, b) => B.res[a].d <= B.res[b].d ? a : b));
+  B.tie = tied;
+  commit();
+}
+
+function rebull(list) {
+  S.bull = { order: list, k: 0, res: {}, darts: [], tie: null };
+  commit();
+}
+
+function bullWinner(i) {
+  S.first = i;
+  S.cur = i;
+  S.tr = S.p[i].rem;
+  S.bullShow = S.bull.darts;     // Pfeile vom Ausbullen bis zum ersten Wurf zeigen
+  S.bull = null;
+  flash(S.p[i].name + ' beginnt');
+  commit();
+}
+
+let bullTimer = null, lastBullLen = 0;
+function scheduleBullBot() {
+  clearTimeout(bullTimer);
+  const B = S.bull;
+  if (B.tie || B.k >= B.order.length) return;
+  const P = S.p[bullThrower()];
+  if (!P.bot) return;
+  bullTimer = setTimeout(() => {
+    if (!S || !S.bull || S.bull !== B) return;
+    const sd = botSpread(P, true);            // aufs Bull zielt der Bot wie auf ein Doppel
+    const x = gauss() * sd, y = gauss() * sd, r = Math.hypot(x, y);
+    bullThrow(r <= 6.35 ? 50 : r <= 15.9 ? 25 : 0, [x, y]);
+  }, 1100);
+}
+
+function bullHTML() {
+  const B = S.bull, cur = B.tie ? -1 : bullThrower();
+  const rows = S.p.map((q, k) => {
+    const r = B.res[k], inRound = B.order.includes(k);
+    const right = r ? `<b class="bres c${r.cat}">${BULL_CATS[r.cat]}</b>`
+      : k === cur && !q.bot ? `<div class="bbtn">${[50, 25, 0].map(c => `<button data-bull="${c}">${BULL_CATS[c]}</button>`).join('')}</div>`
+      : k === cur ? '<span class="bwait">wirft …</span>'
+      : inRound ? '<span class="bwait">–</span>' : '<span class="bwait">raus</span>';
+    return `<div class="brow${k === cur ? ' on' : ''}" style="--c:${pc(k)}"><i></i><span class="nm">${esc(q.name)}</span>${right}</div>`;
+  }).join('');
+  const tie = B.tie ? `
+    <div class="lab">Gleichstand – wer war näher dran?</div>
+    <div class="acts">${B.tie.map(k => `<button data-closer="${k}">${esc(S.p[k].name)}</button>`).join('')}<button class="pri" data-rebull="1">Nochmal werfen</button></div>` : '';
+  return `<div class="who">Ausbullen</div>
+    <p class="note">Ein Dart aufs Bull – wer am nächsten dran ist, beginnt das erste Leg.</p>
+    <div class="bulls">${rows}</div>${tie}`;
+}
+
 let botTimer = null;
 function scheduleBot() {
+  if (S && S.bull) return scheduleBullBot();
   clearTimeout(botTimer);
   if (!S || S.win >= 0 || !S.p[S.cur].bot) return;
   botTimer = setTimeout(() => {
@@ -1014,6 +1100,18 @@ function paintBoard(v, isNew) {
   const fill = (m, n, all, cls, color) => segKeys(m, n, all).forEach(k => {
     o += `<path class="${cls}" d="${PATHS[k]}" style="--c:${color}"/>`;
   });
+
+  // Ausbullen: Bull rot umrandet, Pfeile der Spieler
+  const bullDarts = S.bull ? S.bull.darts : (S.bullShow && !S.turn.length && !S.last ? S.bullShow : null);
+  const newBull = !!S.bull && S.bull.darts.length > lastBullLen;   // gerade aufs Bull geworfen?
+  lastBullLen = S.bull ? S.bull.darts.length : 0;
+  if (bullDarts) {
+    if (S.bull && !S.bull.tie) fill(1, 25, true, 'tg', TARGET_RED);
+    const arrows = bullDarts.map((d, k) => `<g transform="translate(${d.p[0]} ${d.p[1]})"><g class="dart${newBull && k === bullDarts.length - 1 ? ' fly' : ''}" style="--c:${pc(d.pi)}">${DART_SVG}</g></g>`).join('');
+    $('#ov').innerHTML = o + arrows;
+    for (const n in TXT) { TXT[n].classList.remove('done', 'cur', 'own'); TXT[n].style.fill = ''; }
+    return;
+  }
 
   // 1. Schon erledigte Felder (Around the Clock / Hase & Jäger) ganz leicht eingefärbt
   if (S.win < 0) v.done.forEach(f => fill(f.m, f.n, f.all, 'done', c));
@@ -1283,6 +1381,8 @@ function render() {
     ? `<div class="who"><i style="background:${pc(S.cur)}"></i>${esc(P.name)}<span class="tag">Training</span></div>
        <div class="big">${esc(v.big)}</div>
        <div class="hint">${v.hint}</div>`
+    : S.bull
+    ? bullHTML()
     : `${scoreboardHTML()}
        <div class="hint">${v.hint || `<em>${esc(P.name)} ist dran</em>`}</div>
        ${v.info ? `<div class="info">${v.info}</div>` : ''}
@@ -1309,7 +1409,7 @@ function render() {
     f.classList.add('go');
   }
 
-  $('#kp').hidden = !!W;            // nach dem Sieg keine Eingabe mehr
+  $('#kp').hidden = !!W || !!S.bull;   // nach dem Sieg und beim Ausbullen keine Eingabe
   const sumOK = isX01(S.mode) || (S.train && S.train.kind === 'cot');
   keypad.configure(sumOK ? null : v.quick, sumOK, S.turn.length === 0);
   keypad.lock(S.win < 0 && P.bot ? 'Bot wirft …' : '');
@@ -1550,8 +1650,10 @@ function renderSetup() {
     ${c.mode === 'atc' ? '<p class="note">Der Reihe nach 1 bis 20 treffen (Single, Double oder Triple zählt), zum Schluss 25 oder Bull.</p>' : ''}
     ${c.mode === 'rev' ? `<p class="note">Erst das <b>Single</b> eines freien Felds, dann das <b>Doppel</b> – dann gehört dir das Feld. Wer <b>25 oder Bull</b> trifft, klaut in derselben Aufnahme mit dem <b>Single</b> eines gegnerischen Felds dieses Feld. Wer zuerst <b>${REV_WIN}</b> Felder hat, gewinnt.</p>` : ''}
     ${hj ? '<p class="note">Jeder Treffer aufs Ziel-Doppel bringt dich ein Feld weiter im Uhrzeigersinn. Der Jäger gewinnt, sobald er am Hasen vorbei ist. Der Hase gewinnt, wenn er nach der vollen Runde das Bull trifft.</p>' : ''}
-    ${isX01(c.mode) ? `<div class="lab">Format</div>
-    ${chips([['legs', 'Legs'], ['sets', 'Sätze']], c.unit, 'data-unit')}
+    ${isX01(c.mode) ? `<div class="lab">Anwurf</div>
+    ${chips([['1', 'Ausbullen'], ['0', 'Spieler 1 beginnt']], c.bullOff !== false ? '1' : '0', 'data-bo')}
+    <div class="lab">Format</div>
+    ${chips([['legs', 'Legs'], ['sets', 'Sätze · wie bei der WM']], c.unit, 'data-unit')}
     <div class="legs" style="margin-top:8px">
       ${chips([['ft', 'First to'], ['bo', 'Best of']], c.format, 'data-format')}
       <div class="stepper">
@@ -1753,9 +1855,10 @@ function simMatch(T, m, r) {
   const pl = [T.players[m.a], T.players[m.b]];
   const won = [0, 0], legsInSet = [0, 0];
   let leg = 0, set = 1, legInSet = 1;
+  const first = Math.random() < .5 ? 0 : 1;   // Ausbullen der Bots: Zufall
   const st = pl.map(() => ({ pts: 0, darts: 0 }));
   while (won[0] < need && won[1] < need) {
-    const starter = sets ? (set - 1 + legInSet - 1) % 2 : leg % 2;
+    const starter = (first + (sets ? set - 1 + legInSet - 1 : leg)) % 2;
     S = { mode: '501', DO: true, cur: starter, turn: [],
       p: pl.map(p => ({ rem: 501, bot: p.bot, form: botForm(p.bot), ld: 0 })) };
     let winner = -1;
@@ -2187,6 +2290,7 @@ $('#setup').addEventListener('click', e => {
   else if (d.hase) c.hase = +d.hase;
   else if (d.hjh) c.hjHase = +d.hjh;
   else if (d.unit) c.unit = d.unit;
+  else if (d.bo) c.bullOff = d.bo === '1';
   else if (d.sl) c.setLegs = Math.min(6, Math.max(1, c.setLegs + +d.sl));
   else if (d.a === 'back') setupStep = 'opp';
   else if (d.a === 'stats') setupStep = 'stats';
@@ -2217,6 +2321,14 @@ $('#setup').addEventListener('input', e => {
 });
 
 $('#now').addEventListener('click', e => {
+  // Ausbullen
+  const bb = e.target.closest('[data-bull], [data-closer], [data-rebull]');
+  if (bb && S && S.bull) {
+    if (bb.dataset.bull != null && !S.p[bullThrower()].bot) bullThrow(+bb.dataset.bull);
+    else if (bb.dataset.closer != null) bullWinner(+bb.dataset.closer);
+    else if (bb.dataset.rebull) rebull(S.bull.tie);
+    return;
+  }
   const a = e.target.closest('[data-a]');
   if (!a) return;
   if (a.dataset.a === 'toStart') quitGame(!S.train);
@@ -2257,6 +2369,19 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#confirm'
 
 buildBoard();
 const keypad = createKeypad($('#kp'), handle);
+
+// ---- Video-Platz an/aus (bleibt gespeichert) ----
+function setVideoSpace(on) {
+  document.body.classList.toggle('vspace', on);
+  $('#vidBtn').setAttribute('aria-pressed', on);
+  store.set('dart-vspace', on);
+}
+setVideoSpace(!!store.get('dart-vspace', false));
+$('#vidBtn').onclick = () => setVideoSpace(!document.body.classList.contains('vspace'));
+document.addEventListener('keydown', e => {
+  if (e.key.toLowerCase() !== 'v' || e.metaKey || e.ctrlKey || e.target.closest('input, select')) return;
+  setVideoSpace(!document.body.classList.contains('vspace'));
+});
 
 // Falls früher einmal ein Offline-Speicher (Service Worker) aktiv war: wieder abmelden
 if ('serviceWorker' in navigator) {

@@ -79,7 +79,8 @@
   #mode { font-size: var(--t-xs); font-weight: 500; color: var(--mute); background: var(--key); border-radius: 99px; padding: 4px 12px; }
   #mode:empty { display: none; }
   .sp { flex: 1; }
-  #quitBtn { min-height: 38px; padding: 0 14px; font-size: var(--t-s); color: var(--mute); }
+  #quitBtn, #vidBtn { min-height: 38px; padding: 0 14px; font-size: var(--t-s); color: var(--mute); }
+  #vidBtn[aria-pressed="true"] { background: var(--acc); color: var(--bg); font-weight: 600; }
   #quitBtn:hover { color: var(--ink); }
   
   
@@ -100,7 +101,20 @@
   /* =========================================================
      Dartscheibe
      ========================================================= */
+  .left { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-width: 0; }
   .boardWrap { position: relative; width: 100%; max-width: calc(100vh - 110px); aspect-ratio: 1; margin: auto; }
+  
+  /* Video-Platz: oben links eine freie 16:9-Fläche, die Scheibe wird kleiner */
+  .vslot { display: none; }
+  body.vspace .left { justify-content: flex-start; align-self: start; }
+  body.vspace .vslot {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    width: min(100%, 520px); aspect-ratio: 16 / 9; align-self: flex-start;
+    border: 2px dashed var(--line); border-radius: 14px; color: var(--faint); text-align: center; padding: 12px;
+  }
+  body.vspace .vslot b { font-weight: 600; font-size: var(--t-s); color: var(--mute); }
+  body.vspace .vslot span { font-size: var(--t-xs); }
+  body.vspace .boardWrap { max-width: min(100%, calc(100vh - 64px - 80px - min(100%, 520px) * 9 / 16)); }
   #board { width: 100%; height: 100%; display: block; }
   #board .seg { stroke: var(--bg); stroke-width: .9; }
   #board text { fill: var(--mute); font: 500 15px var(--font); text-anchor: middle; dominant-baseline: central; transition: opacity .3s; }
@@ -209,6 +223,19 @@
   .mstats thead th i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; vertical-align: 1px; }
   .mstats td { font-size: var(--t-m); }
   .mstats td.lead { color: var(--acc); font-weight: 600; }
+  
+  /* Ausbullen */
+  .bulls { display: grid; gap: 8px; margin: 16px 0; }
+  .brow { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 12px; align-items: center; background: var(--panel); border-radius: 14px; padding: 10px 12px 10px 16px; min-height: 64px; }
+  .brow.on { background: var(--key); box-shadow: inset 0 0 0 2px var(--c); }
+  .brow i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+  .brow .nm { font-size: var(--t-m); font-weight: 600; }
+  .bbtn { display: flex; gap: 6px; }
+  .bbtn button { min-height: 44px; min-width: 84px; }
+  .bbtn button:first-child { background: var(--acc); color: var(--bg); font-weight: 600; }
+  .bres { font-size: var(--t-l); font-weight: 700; padding-right: 8px; }
+  .bres.c0 { color: var(--mute); font-weight: 500; }
+  .bwait { color: var(--mute); font-size: var(--t-s); padding-right: 8px; }
   
   /* Die drei Darts der Aufnahme */
   .slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0 8px; }
